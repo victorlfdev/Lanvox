@@ -15,6 +15,10 @@ Escolha seu nome e entre pelo endereço do host ou convite `lanvox://`. O convit
 
 Para hospedar pelo desktop, selecione a interface que aceitará conexões e inicie o host privado. Nas preferências da conta, copie o convite para os amigos. Sair da conversa preserva o host local, mas encerrar o aplicativo encerra a hospedagem. Para disponibilidade permanente, use o host independente.
 
+## Mapa do projeto
+
+O [mapa da arquitetura](ARCHITECTURE.md) descreve os módulos e fluxos principais; [AGENTS.md](AGENTS.md) reúne o contexto mínimo e as orientações de contribuição para agentes.
+
 ## Recursos
 
 - DMs e grupos privados com histórico, respostas, edição, exclusão, reações, menções, mensagens fixadas e busca.

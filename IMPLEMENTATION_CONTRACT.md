@@ -16,7 +16,7 @@ O backend mantém os structs existentes. A extensão usa `ClientMsg::Workspace(W
 - `SetRole {guild,user,role}` (MemberRole Owner/Admin/Member), `RemoveMember {guild,user,ban}`, `LeaveGuild`, `Backup`.
 - Falha por `WorkspaceEvent::Error {operation: Option<String>,reason}`; avisos por `Notice(String)`.
 
-Os arquivos model.rs/protocol.rs/server.rs pertencem ao agente backend; frontend não deve editá-los. Mudanças adicionais de transporte devem ser coordenadas.
+`model.rs`, `protocol.rs` e `net/server.rs` são interfaces compartilhadas entre o cliente e o host. Edite-os quando a mudança de comportamento exigir um contrato novo; confira então os dois lados, autorização, compatibilidade e testes. Não há ownership fixo por papel de agente. Mudanças de transporte devem ser coordenadas com o fluxo cliente-servidor afetado.
 
 Atualizações integradas:
 

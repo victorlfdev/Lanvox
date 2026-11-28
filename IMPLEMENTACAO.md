@@ -1,6 +1,8 @@
-# Lanvox 0.1.0 — implementação integrada
+# Registro histórico de implementação — Lanvox 0.1.0
 
 Atualizado em 13/11/2026. O código entregue amplia o desktop Windows e o host LAN/VPN.
+
+> Este documento registra o estado e a validação da versão 0.1.0 em 13/11/2026. A lista de pendências abaixo não é o roadmap nem a especificação atual do produto. Consulte [README.md](README.md) para o comportamento atual e [RELEASE_NOTES.md](RELEASE_NOTES.md) para mudanças por versão.
 
 ## Implementado
 
