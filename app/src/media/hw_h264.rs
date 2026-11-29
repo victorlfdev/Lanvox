@@ -263,6 +263,7 @@ mod imp {
             ))
         }
 
+        #[allow(clippy::too_many_arguments)]
         unsafe fn open(
             activate: &IMFActivate,
             width: u32,
@@ -395,7 +396,7 @@ mod imp {
                 buffer
                     .Lock(&mut ptr, Some(&mut max), None)
                     .map_err(|e| err("mapear quadro H.264", e))?;
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
                 buffer
                     .Unlock()
                     .map_err(|e| err("liberar quadro H.264", e))?;
@@ -488,7 +489,9 @@ mod imp {
                     };
                     let src = &data[src_y * stride..src_y * stride + row_bytes];
                     let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-                    for (src, dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                    let (src, _) = src.as_chunks::<4>();
+                    let (dst, _) = dst.as_chunks_mut::<4>();
+                    for (src, dst) in src.iter().zip(dst.iter_mut()) {
                         dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
                     }
                 }

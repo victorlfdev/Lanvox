@@ -680,7 +680,7 @@ pub struct TemporalDecoder {
 }
 
 enum DecoderBackend {
-    OpenH264(Decoder),
+    OpenH264(Box<Decoder>),
     #[cfg(windows)]
     Hardware(super::hw_h264::HwDecoder),
 }
@@ -696,9 +696,8 @@ impl DecoderBackend {
 
     fn is_hardware(&self) -> bool {
         #[cfg(windows)]
-        if matches!(self, Self::Hardware(_)) {
-            return true;
-        }
+        return matches!(self, Self::Hardware(_));
+        #[cfg(not(windows))]
         false
     }
 
@@ -723,7 +722,7 @@ impl DecoderBackend {
 
     fn reset(&mut self) -> Result<(), String> {
         match self {
-            Self::OpenH264(decoder) => *decoder = new_decoder()?,
+            Self::OpenH264(decoder) => **decoder = new_decoder()?,
             #[cfg(windows)]
             Self::Hardware(decoder) => decoder.reset()?,
         }
@@ -793,11 +792,11 @@ impl TemporalDecoder {
                         eprintln!(
                             "Decoder H.264 por hardware indisponível; usando OpenH264: {error}"
                         );
-                        DecoderBackend::OpenH264(new_decoder()?)
+                        DecoderBackend::OpenH264(Box::new(new_decoder()?))
                     }
                 };
                 #[cfg(not(windows))]
-                let backend = DecoderBackend::OpenH264(new_decoder()?);
+                let backend = DecoderBackend::OpenH264(Box::new(new_decoder()?));
                 self.decoder = Some(backend);
             } else if let Some(backend) = self.decoder.as_mut() {
                 if let Err(error) = backend.reset() {
@@ -805,7 +804,7 @@ impl TemporalDecoder {
                         return Err(error);
                     }
                     eprintln!("Não foi possível reiniciar o decoder de hardware; usando OpenH264: {error}");
-                    self.decoder = Some(DecoderBackend::OpenH264(new_decoder()?));
+                    self.decoder = Some(DecoderBackend::OpenH264(Box::new(new_decoder()?)));
                 }
             }
             self.dimensions = Some((frame.width, frame.height));
@@ -834,7 +833,7 @@ impl TemporalDecoder {
                     return Err(error);
                 }
                 eprintln!("Decoder H.264 por hardware falhou; voltando ao OpenH264: {error}");
-                self.decoder = Some(DecoderBackend::OpenH264(new_decoder()?));
+                self.decoder = Some(DecoderBackend::OpenH264(Box::new(new_decoder()?)));
                 self.sequence = None;
                 if !frame.keyframe {
                     self.dimensions = None;
