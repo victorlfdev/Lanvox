@@ -414,7 +414,11 @@ impl VisualEditor {
         let mut bytes = std::io::Cursor::new(Vec::new());
         out.write_to(&mut bytes, image::ImageFormat::Png)
             .map_err(|e| e.to_string())?;
-        let limit = if self.banner() { 512 * 1024 } else { 256 * 1024 };
+        let limit = if self.banner() {
+            512 * 1024
+        } else {
+            256 * 1024
+        };
         if bytes.get_ref().len() > limit {
             return Err("A imagem convertida ainda é muito grande. Escolha outra imagem.".into());
         }

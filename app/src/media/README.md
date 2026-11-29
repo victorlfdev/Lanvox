@@ -20,7 +20,7 @@ Este é o guia de navegação para mudanças em captura, áudio, codificação, 
 ## Invariantes para preservar
 
 - Filas de mídia devem permanecer limitadas; não use uma fila que acumule quadros antigos quando captura ou encoder ficam para trás.
-- A adaptação de resolução/FPS e o orçamento de bitrate têm controladores distintos. Preserve pisos configurados e o comportamento de recuperação após congestionamento.
+- Resolução e FPS de tela permanecem nos valores escolhidos durante a transmissão. O controlador de bitrate continua separado, preservando os pisos e o comportamento de recuperação após congestionamento.
 - Encoders de hardware podem falhar ou não estar disponíveis. Mantenha os fallbacks existentes e propague erros com contexto suficiente para diagnóstico.
 - Caminhos acelerados devem evitar cópias e esperas síncronas desnecessárias. Compare o caminho GPU com o fallback CPU antes de mudar a posse ou o formato dos quadros.
 - Mudanças no pacote de vídeo podem afetar fragmentação, recuperação, feedback do espectador e fan-out no host. Verifique o remetente e o receptor, não apenas o encoder.

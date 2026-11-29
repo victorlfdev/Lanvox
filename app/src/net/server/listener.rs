@@ -393,7 +393,11 @@ pub(super) fn start_listener_configured(
         std::thread::Builder::new()
             .name("server-announce".into())
             .spawn(move || {
-                let bind_ip = if loopback_only { "127.0.0.1" } else { "0.0.0.0" };
+                let bind_ip = if loopback_only {
+                    "127.0.0.1"
+                } else {
+                    "0.0.0.0"
+                };
                 let Ok(sock) = UdpSocket::bind((bind_ip, 0)) else {
                     return;
                 };

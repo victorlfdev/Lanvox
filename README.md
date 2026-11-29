@@ -28,7 +28,7 @@ O [mapa da arquitetura](ARCHITECTURE.md) descreve os módulos e fluxos principai
 - Perfil, avatar e presença; notificações e bandeja no Windows.
 - Chamadas e salas de voz, mute/deafen, volume individual, PTT, dispositivos e teste de microfone.
 - Opus, jitter adaptável, recuperação de perdas, cancelamento de eco AEC3 e supressão de ruído via Sonora.
-- H.264 para movimento (GPU por Vulkan Video com fallback para Media Foundation e CPU), regiões JPEG para texto, qualidade adaptável e diagnóstico de FPS/filas/bitrate. O H.264 usa o binário OpenH264 oficial da Cisco, baixado da Cisco na primeira execução e verificado por SHA-256; pode ser desativado em Configurações › Vídeo, e sem ele o vídeo usa JPEG.
+- Compartilhamento de tela com resolução e FPS fixos no perfil escolhido, H.264 para movimento (GPU por Vulkan Video com fallback para Media Foundation e CPU), regiões JPEG para texto, bitrate adaptável e diagnóstico de captura, encoder, decoder, filas e perdas. No Windows, a recepção tenta decodificação H.264 por hardware via Media Foundation e recua para OpenH264 em CPU. O H.264 usa o binário OpenH264 oficial da Cisco, baixado da Cisco na primeira execução e verificado por SHA-256; pode ser desativado em Configurações › Vídeo, e sem ele o vídeo usa JPEG.
 - Áudio estéreo do aplicativo compartilhado no Windows com suporte a process loopback. Capturar uma tela exclui o próprio Lanvox para não retransmitir a chamada. É uma opção explícita no seletor.
 - Conexão assíncrona, reconexão com backoff e dados locais separados por identidade e host.
 
@@ -90,13 +90,13 @@ Variáveis: `LANVOX_NAME`, `LANVOX_BIND`, `LANVOX_PORT`, `LANVOX_DATA`, `LANVOX_
 
 ### Bitrate de vídeo adaptável
 
-Compartilhamento em **480p e 720p usa alvo de 3 Mb/s**, em qualquer FPS disponível. Em resoluções maiores, a tela começa no limite da resolução (cerca de **72 Mb/s em 1080p60**); câmera começa em **1 Mb/s**. Source/Original segue o tamanho efetivo da origem. Esses são tetos, sem preenchimento artificial de banda: conteúdo estático pode consumir menos. O alvo diminui com perdas/filas e volta a subir 5% após cinco segundos saudáveis, limitado pela resolução escolhida e pelo orçamento do host. Os ajustes H.264 ocorrem no encoder em execução; se o driver rejeitar a mudança, há fallback para CPU com novo quadro-chave.
+Compartilhamento em **480p e 720p usa alvo de 3 Mb/s**, em qualquer FPS disponível. Em resoluções maiores, a tela começa no limite da resolução (cerca de **72 Mb/s em 1080p60**); câmera começa em **1 Mb/s**. Source/Original segue o tamanho efetivo da origem. Esses são tetos, sem preenchimento artificial de banda: conteúdo estático pode consumir menos. O alvo de bitrate diminui com perdas/filas e volta a subir 5% após cinco segundos saudáveis, limitado pela resolução escolhida e pelo orçamento do host. A resolução e o FPS escolhidos permanecem fixos durante a transmissão; sob sobrecarga, o app pode perder quadros, mas não os reduz automaticamente. Os ajustes H.264 ocorrem no encoder em execução; se o driver rejeitar a mudança, há fallback para CPU com novo quadro-chave.
 
 O host divide por padrão **800 Mb/s de vídeo**, contabilizando cada cópia enviada aos espectadores. Configure outro orçamento com `LANVOX_VIDEO_BUDGET_MBPS` (inteiro em Mb/s, de 1 a 100000). Reserve banda adicional para áudio, cabeçalhos, rajadas e outros serviços: o orçamento distribui alvos médios, não mede automaticamente a capacidade da internet nem é um limitador rígido de pacotes.
 
 Cinco participantes com cinco câmeras e duas telas em 1080p60, todos assistindo aos outros quatro, exigem pelo menos **660 Mb/s de vídeo na saída do host**. Com as duas telas em 480p/720p, o mínimo cai para **44 Mb/s**. Se a soma dos pisos ultrapassar o orçamento, eles são preservados e aparece um aviso nos diagnósticos de vídeo; a fluidez deixa de ser garantida.
 
-Feedback autenticado dos espectadores considera falhas de decodificação/recuperação e atraso na fila do decoder. O host também considera filas e descartes no encaminhamento. Aumentos exigem feedback recente de todos os espectadores; reportes antigos ou ausentes não autorizam crescimento. A adaptação de resolução/FPS continua disponível, com redução por congestionamento somente após persistência no piso. Isso não substitui os testes com dispositivos, jogos e rede reais.
+Feedback autenticado dos espectadores considera falhas de decodificação/recuperação e atraso na fila do decoder. O host também considera filas e descartes no encaminhamento. Aumentos exigem feedback recente de todos os espectadores; reportes antigos ou ausentes não autorizam crescimento. O bitrate continua adaptável, mas a resolução e o FPS não mudam durante o compartilhamento. Isso não substitui os testes com dispositivos, jogos e rede reais.
 
 ## Identidade e privacidade
 

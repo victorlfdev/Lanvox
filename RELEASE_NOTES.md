@@ -1,3 +1,12 @@
+# Lanvox 0.4.1
+
+- O compartilhamento mantém a resolução e o FPS selecionados durante a transmissão; congestionamento pode causar perda de quadros sem reduzir esses valores automaticamente.
+- Ajuste do ritmo de envio de datagramas para comportar o bitrate configurado, preservando filas limitadas e recuperação por keyframe.
+- No Windows, a reprodução tenta decodificação H.264 por hardware via Media Foundation e usa OpenH264 como fallback.
+- Diagnósticos mostram os backends ativos e métricas de captura, envio, fila e decodificação.
+
+Esta atualização mantém o protocolo 7. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele.
+
 # Lanvox 0.4.0
 
 - Uma tela parada mantém a resolução escolhida: a ausência de quadros novos (ou de pacotes de um quadro idêntico) deixou de ser tratada como sobrecarga. Quadros idênticos também não são mais convertidos e codificados, reduzindo CPU — especialmente com encoder de GPU.

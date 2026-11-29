@@ -24,9 +24,12 @@ pub const KEYFRAME_INTERVAL: Duration = Duration::from_secs(8);
 const MIN_KEYFRAME_GAP: Duration = Duration::from_millis(600);
 /// Bitrate ceiling, whatever the resolution (kbit/s).
 const MAX_KBPS_LIMIT: u32 = 80_000;
-/// Deepest adaptation step. Keep the requested FPS and lower resolution to 480p.
+/// Retained for legacy configuration deserialization. Resolution and FPS are
+/// now fixed to the selected settings for the lifetime of a share.
+#[cfg(test)]
 const MAX_LEVEL: u32 = 4;
 /// Smallest side length the adaptation may scale down to.
+#[cfg(test)]
 const MIN_ADAPTED_SIDE: u32 = 480;
 /// Default stream quality.
 pub const DEFAULT_QUALITY: u8 = 100;
@@ -105,6 +108,7 @@ pub struct StreamSettings {
     /// Highest tile quality (`quality`, default 100).
     pub quality: u8,
     pub share_audio: bool,
+    /// Legacy saved preference. Automatic resolution/FPS adaptation is removed.
     pub adaptive: bool,
     pub motion_video: bool,
 }
@@ -116,7 +120,7 @@ impl Default for StreamSettings {
             fps: 60,
             quality: DEFAULT_QUALITY,
             share_audio: false,
-            adaptive: true,
+            adaptive: false,
             motion_video: true,
         }
     }
@@ -221,6 +225,7 @@ impl LatestFrame {
 }
 
 /// Preserve the requested frame rate at every resolution adaptation level.
+#[cfg(test)]
 fn level_fps(fps: u32, _level: u32) -> u32 {
     fps.clamp(1, 60)
 }
@@ -243,6 +248,7 @@ fn encoder_is_lagging(offered_fps: f32, handled_fps: f32, target_fps: f32) -> bo
 
 /// Picture size for a source size at an adaptation level. Reduce resolution
 /// progressively, never below MIN_ADAPTED_SIDE on the short side.
+#[cfg(test)]
 fn target_dimensions(settings: &StreamSettings, sw: u32, sh: u32, level: u32) -> (u32, u32) {
     let (requested_w, requested_h) = settings.dimensions(sw, sh);
     let reduction = [1.0, 0.85, 0.70, 0.55, 0.40][level.min(MAX_LEVEL) as usize];
@@ -524,11 +530,13 @@ pub struct ShareStats {
     pub dropped_frames: u64,
     pub codec: String,
     pub encode_ms: f32,
-    /// Smoothed whole-picture cost (scale + encode + preview + send). The
-    /// adaptation uses this to decide the machine cannot sustain the cadence.
+    /// Smoothed whole-picture cost (scale + encode + preview + send).
     pub work_ms: f32,
     /// Mean encode cost over the last measurement window.
     pub encode_avg_ms: f32,
+    pub bottleneck: String,
+    pub transport_queue_bytes: usize,
+    pub transport_dropped: u64,
 }
 
 pub struct ScreenShare {
@@ -777,7 +785,6 @@ impl ScreenShare {
             std::thread::Builder::new()
                 .name("screen-share".into())
                 .spawn(move || {
-                    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
                     let mut encoder = TileEncoder::new();
                     let mut bitrate = super::bitrate::Controller::new(StreamKind::Screen,
                         initial_max_bps, Instant::now());
@@ -839,7 +846,7 @@ impl ScreenShare {
                     let mut shown_backend = String::new();
                     let mut rate: Option<RateControl> = None;
                     let mut last_key = Instant::now() - KEYFRAME_INTERVAL;
-                    let mut tick = Duration::from_secs_f64(1.0 / settings.fps.clamp(1, 60) as f64);
+                    let tick = Duration::from_secs_f64(1.0 / settings.fps.clamp(1, 60) as f64);
                     let mut needs_keyframe = true;
                     let mut queued_frames = 0u32;
                     let mut window = Instant::now();
@@ -850,19 +857,14 @@ impl ScreenShare {
                     let mut offered_frames = 0u32;
                     let mut handled_frames = 0u32;
                     let mut encode_total_ms = 0.0f64;
-                    let mut level = 0u32;
-                    // Lowest level the adaptation may recover to (a weak PC stays light).
-                    let mut floor_level = 0u32;
-                    let mut adaptation = Instant::now();
-                    let mut clean_windows = 0u32;
-                    let mut floor_congested_windows = 0u32;
+                    let mut bitrate_window = Instant::now();
                     let mut previous_transport_drops = 0u64;
                     let mut overcommitted = false;
                     let mut dropped_window = 0u64;
                     let mut encoded_frames = 0u32;
                     // Smoothed time to scale, encode and send one picture. When it
                     // exceeds the frame period the PC cannot keep up (CPU/GPU busy with
-                    // the game), and the stream steps down before it stutters.
+                    // the game); diagnostics report this without changing output size/FPS.
                     let mut work_ms = 0.0f64;
                     // Byte budget refilled at the bandwidth ceiling (plus headroom for
                     // VBR overshoot). Frames are paced *before* encoding, because an
@@ -870,8 +872,9 @@ impl ScreenShare {
                     // bucket may go well into debt (an IDR is large) before captures
                     // are skipped, so pacing only trims real overshoot and never
                     // turns the bitrate ceiling into a hidden frame-rate cap.
-                    let mut budget =
-                        f64::from(settings.bitrate_kbps(1920, 1080)) * 1000.0 / 8.0 * 1.5;
+                    let mut budget = f64::from(
+                        settings.bitrate_kbps(initial_w, initial_h),
+                    ) * 1000.0 / 8.0 * 1.5;
                     let mut tokens = budget * 0.5;
                     let mut token_clock = Instant::now();
                     let mut skipped_window = 0u32;
@@ -937,9 +940,7 @@ impl ScreenShare {
                                 .as_ref()
                                 .map(|(_, _, _, f)| *f)
                                 .unwrap_or(PixelFormat::Bgra);
-                            let (w, h) = target_dimensions(&settings, sw, sh, level);
-                            // A size change starts a new coded stream: a delta at the new
-                            // dimensions cannot be decoded, even inside the keyframe guard.
+                            let (w, h) = settings.dimensions(sw, sh);
                             let force = force || last_coded != Some((w, h));
                             // Nothing moved, so there is nothing new to code. Without this
                             // the GPU encoder converts a full NV12 picture and runs the MFT
@@ -1046,23 +1047,7 @@ impl ScreenShare {
                                         gpu_path.store(false, Ordering::Relaxed);
                                     }
                                     if backend != shown_backend {
-                                        let weak_cpu = backend == "CPU"
-                                            && cores <= 4
-                                            && (settings.fps > 30
-                                                || settings.resolution.pixel_budget() == 0
-                                                || settings.resolution.pixel_budget() > 1280 * 720);
-                                        stats.lock().codec = if weak_cpu {
-                                            format!("H.264 ({backend}, modo leve: PC modesto)")
-                                        } else {
-                                            format!("H.264 ({backend})")
-                                        };
-                                        if weak_cpu && floor_level < 2 {
-                                            // No GPU encoder and few cores: start light and
-                                            // never climb back to what it cannot sustain.
-                                            floor_level = 2;
-                                            level = level.max(2);
-                                            needs_keyframe = true;
-                                        }
+                                        stats.lock().codec = format!("H.264 ({backend})");
                                         shown_backend = backend;
                                     }
                                     match result {
@@ -1249,7 +1234,7 @@ impl ScreenShare {
                             // A preview frame skipped for pacing is shown once things go quiet.
                             if preview_stale {
                                 if let Some(Capture::Cpu(sw, sh, src, format)) = &last {
-                                    let (w, h) = target_dimensions(&settings, *sw, *sh, level);
+                                    let (w, h) = settings.dimensions(*sw, *sh);
                                     let (preview_w, preview_h) = preview_dimensions(w, h);
                                     let preview_rgba = scale_to_rgba(
                                         src,
@@ -1294,7 +1279,7 @@ impl ScreenShare {
                             encode_total_ms = 0.0;
                             window = Instant::now();
                         }
-                        if adaptation.elapsed() >= Duration::from_secs(1) {
+                        if bitrate_window.elapsed() >= Duration::from_secs(1) {
                             let busy_maps = capture_busy.swap(0, Ordering::Relaxed);
                             stats.lock().capture_busy = busy_maps;
                             let (capture_fps, capture_events_seen, offered_fps, handled_fps) = {
@@ -1306,10 +1291,9 @@ impl ScreenShare {
                                     current.handled_fps,
                                 )
                             };
-                            let target_fps = level_fps(settings.fps, level) as f32;
-                            // Only step down when a picture the stream could have used
-                            // was actually delayed. A still screen (or a once-a-second
-                            // clock) supplies no frames; resolution cannot fix that.
+                            let target_fps = settings.fps.clamp(1, 60) as f32;
+                            // Distinguish a genuinely slow capture from a quiet desktop
+                            // so the diagnostic does not label still content as a stall.
                             let capture_underproducing = capture_is_lagging(
                                 capture_fps,
                                 capture_events_seen,
@@ -1365,61 +1349,24 @@ impl ScreenShare {
                                 current.target_bps = bitrate.target();
                                 current.minimum_bps = bitrate.floor();
                                 current.host_budget_exceeded = overcommitted;
+                                current.transport_queue_bytes = transport.queued_bytes;
+                                current.transport_dropped = transport.dropped;
                             }
-                            if network_congested && bitrate.target() == bitrate.floor() {
-                                floor_congested_windows += 1;
-                            } else { floor_congested_windows = 0; }
-                            // A receiver can fall behind even while this machine captures and
-                            // encodes comfortably. Let its decoder/queue feedback lower the
-                            // picture size too; bitrate-only adaptation cannot relieve the
-                            // receiver's per-frame decode and texture-upload cost.
-                            let congested = overloaded
-                                || remote.congested
-                                || floor_congested_windows >= 3;
-                            let previous = level;
-                            if settings.adaptive && congested {
-                                level = (level + 1).min(MAX_LEVEL);
-                                clean_windows = 0;
-                            } else if settings.adaptive {
-                                clean_windows += 1;
-                                // Recover quickly: 3 clean seconds per step up, but only
-                                // when the work measured so far would fit the next step.
-                                if clean_windows >= 3 && level > floor_level {
-                                    let next = level - 1;
-                                    let next_tick = Duration::from_secs_f64(
-                                        1.0 / f64::from(level_fps(settings.fps, next)),
-                                    );
-                                    let pixels_up = last.as_ref().map_or(1.0, |picture| {
-                                        let (sw, sh) = picture.dimensions();
-                                        let (w, h) = target_dimensions(&settings, sw, sh, level);
-                                        let (next_w, next_h) =
-                                            target_dimensions(&settings, sw, sh, next);
-                                        (f64::from(next_w) * f64::from(next_h)
-                                            / (f64::from(w) * f64::from(h)))
-                                            .max(1.0)
-                                    });
-                                    let fits = work_ms * pixels_up
-                                        < next_tick.as_secs_f64() * 1000.0 * 0.75;
-                                    if fits {
-                                        level = next;
-                                    }
-                                    clean_windows = 0;
-                                }
-                            }
-                            level = level.max(floor_level);
-                            // Only a resolution change needs a new IDR.
-                            // Every transition through levels 1–3 changes the
-                            // coded dimensions and therefore needs a fresh IDR.
-                            if previous.min(3) != level.min(3) {
-                                needs_keyframe = true;
-                            }
-                            tick = Duration::from_secs_f64(
-                                1.0 / f64::from(level_fps(settings.fps, level)),
-                            );
-                            tick_us.store(tick.as_micros() as u64, Ordering::Relaxed);
+                            let bottleneck = if capture_stalled || capture_underproducing {
+                                "captura abaixo da meta"
+                            } else if encoder_underproducing || overloaded {
+                                "codificação abaixo da meta"
+                            } else if remote.overcommitted {
+                                "orçamento de vídeo do host insuficiente"
+                            } else if network_congested || remote.congested {
+                                "rede/host congestionado"
+                            } else {
+                                "sem gargalo detectado"
+                            };
+                            stats.lock().bottleneck = bottleneck.into();
                             dropped_window = 0;
                             skipped_window = 0;
-                            adaptation = Instant::now();
+                            bitrate_window = Instant::now();
                         }
                     }
                 })

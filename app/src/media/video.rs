@@ -26,6 +26,7 @@ pub struct Picture {
     pub kbps: f32,
     pub decode_ms: f32,
     pub queue_ms: f32,
+    pub decoder: String,
     frames: u32,
     bytes: usize,
     window: Instant,
@@ -43,6 +44,7 @@ impl Picture {
             kbps: 0.0,
             decode_ms: 0.0,
             queue_ms: 0.0,
+            decoder: String::new(),
             frames: 0,
             bytes: 0,
             window: Instant::now(),
@@ -125,10 +127,11 @@ impl PictureStore {
         }
     }
 
-    fn record_decode_timing(&self, key: StreamKey, queue_ms: f32, decode_ms: f32) {
+    fn record_decode_timing(&self, key: StreamKey, queue_ms: f32, decode_ms: f32, decoder: String) {
         if let Some(picture) = self.inner.lock().get_mut(&key) {
             picture.queue_ms = queue_ms;
             picture.decode_ms = decode_ms;
+            picture.decoder = decoder;
         }
     }
 
@@ -332,6 +335,7 @@ impl Decoder {
                     let queue_ms = job.queued.elapsed().as_secs_f32() * 1000.0;
                     let decode_started = Instant::now();
                     let mut decoded = false;
+                    let mut decoder_name = "JPEG por regiões".to_string();
                     match job.frame {
                         DecodeFrame::Tiles(frame) => {
                             temporal.remove(&job.key);
@@ -380,6 +384,7 @@ impl Decoder {
                             }
                             if let Some((decoder, stored_budget)) = temporal.get_mut(&job.key) {
                                 *stored_budget = budget;
+                                decoder_name = decoder.backend();
                                 match decoder.decode(&frame) {
                                     Ok(Some(pixels)) if !job.sender.is_closed() => {
                                         decoded = true;
@@ -408,6 +413,7 @@ impl Decoder {
                             job.key,
                             queue_ms,
                             decode_started.elapsed().as_secs_f32() * 1000.0,
+                            decoder_name,
                         );
                     }
                     if decoded

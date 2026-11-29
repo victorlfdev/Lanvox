@@ -110,46 +110,67 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
         Sense::hover(),
     )
     .on_hover_text(title);
-    let stats = if own {
-        let (s, preset, source) = app
-            .share
-            .as_ref()
-            .map(|s| {
-                (
-                    s.stats.lock().clone(),
-                    format!("{} {} fps", s.settings.resolution.label(), s.settings.fps),
-                    s.source_name.clone(),
-                )
-            })
-            .unwrap_or_default();
-        format!(
-            "{source} · {preset} preset · {}x{} · evento {} cap {:.0} enc {:.0} out {:.0} fps · mapa {}/s · {:.1} Mb/s",
-            s.width,
-            s.height,
-            s.capture_events,
-            s.capture_fps,
-            s.encoded_fps,
-            s.fps,
-            s.capture_busy,
-            s.kbps / 1000.0,
+    let (stats, stats_detail) = if own {
+        app.share.as_ref().map_or_else(
+            || (String::new(), String::new()),
+            |share| {
+                let s = share.stats.lock().clone();
+                let preset = format!(
+                    "{} {} fps",
+                    share.settings.resolution.label(),
+                    share.settings.fps
+                );
+                let summary = format!(
+                    "{preset} · {}×{} · cap {:.0}/enc {:.0}/out {:.0} fps · {}",
+                    s.width, s.height, s.capture_fps, s.encoded_fps, s.fps, s.codec
+                );
+                let detail = format!(
+                    "{} · {} · bitrate {:.1} Mb/s (alvo {:.1})\nCaptura: {:.0} fps, {} eventos, {} mapas ocupados\nCodificação: {:.0} fps, {:.1} ms por quadro\nTransporte: fila {} KB, {} descartes\nEstado: {}",
+                    share.source_name,
+                    preset,
+                    s.kbps / 1000.0,
+                    s.target_bps as f64 / 1_000_000.0,
+                    s.capture_fps,
+                    s.capture_events,
+                    s.capture_busy,
+                    s.encoded_fps,
+                    s.encode_avg_ms,
+                    s.transport_queue_bytes / 1024,
+                    s.transport_dropped,
+                    if s.bottleneck.is_empty() { "medindo" } else { &s.bottleneck },
+                );
+                (summary, detail)
+            },
         )
     } else {
         app.stream_stats(key)
-            .map(|(w, h, fps, kbps, decode_ms, queue_ms)| {
-                format!(
-                    "{w}x{h} · {fps:.0} fps · {:.1} Mb/s · dec {decode_ms:.1} ms · queue {queue_ms:.1} ms",
+            .map(|(w, h, fps, kbps, decode_ms, queue_ms, decoder)| {
+                let summary = format!("{w}×{h} · {fps:.0} fps · {decoder}");
+                let detail = format!(
+                    "Recepção: {w}×{h} · {fps:.0} fps · {:.1} Mb/s\nDecoder: {decoder}\nDecodificação: {decode_ms:.1} ms\nFila do decoder: {queue_ms:.1} ms",
                     kbps / 1000.0
-                )
+                );
+                (summary, detail)
             })
             .unwrap_or_default()
     };
-    painter.text(
+    let stats_clip = Rect::from_min_max(
+        pos2(live.right() + 10.0, bar.center().y + 1.0),
+        pos2((bar.right() - 120.0).max(live.right() + 10.0), bar.bottom()),
+    );
+    painter.with_clip_rect(stats_clip).text(
         pos2(live.right() + 10.0, bar.center().y + 9.0),
         Align2::LEFT_CENTER,
-        stats,
+        stats.clone(),
         FontId::proportional(11.5),
         theme::TEXT_MUTED,
     );
+    ui.interact(
+        stats_clip,
+        egui::Id::unique(("stream-stats", key)),
+        Sense::hover(),
+    )
+    .on_hover_text(stats_detail);
 
     // Buttons on the right.
     let mut x = bar.right() - 8.0;

@@ -253,9 +253,10 @@ pub(super) fn share_picker(app: &mut LanvoxApp, ctx: &egui::Context) {
                     &mut app.settings.stream.motion_video,
                     "Otimizar movimento com H.264 (GPU quando disponível)",
                 );
-                ui.checkbox(
-                    &mut app.settings.stream.adaptive,
-                    "Adaptar resolução e FPS à rede",
+                ui.label(
+                    RichText::new("Resolução e FPS não serão reduzidos automaticamente. Em congestionamento, pode haver perda de quadros.")
+                        .small()
+                        .color(theme::color(theme::TEXT_MUTED)),
                 );
             });
             if let Some(index) = app.picker.selected {
@@ -263,7 +264,7 @@ pub(super) fn share_picker(app: &mut LanvoxApp, ctx: &egui::Context) {
                     let (width, height) =
                         app.settings.stream.dimensions(source.width, source.height);
                     ui.label(RichText::new(format!("Selecionado: {}", source.name)).strong());
-                    ui.label(RichText::new(format!("Solicitado: {width}×{height}, até {} fps. A qualidade efetiva depende da rede.",app.settings.stream.fps)).small().color(theme::color(theme::TEXT_MUTED)));
+                    ui.label(RichText::new(format!("Solicitado: {width}×{height}, {} fps. Resolução e FPS ficam fixos; em congestionamento, quadros podem ser perdidos.",app.settings.stream.fps)).small().color(theme::color(theme::TEXT_MUTED)));
                 }
             } else if app.picker.loading.is_none() {
                 ui.label(

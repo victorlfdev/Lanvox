@@ -26,9 +26,10 @@ const MEDIA_AGE: Duration = Duration::from_millis(250);
 /// Video messages (a 1080p IDR is hundreds of KB and many fragments) get longer
 /// to be sent and reassembled; 250 ms made large keyframes die in flight.
 const VIDEO_AGE: Duration = Duration::from_millis(700);
-/// Bulk (video) fragments are paced to this rate so an IDR burst does not
-/// overflow router queues or the receiver's UDP buffer.
-const PACING_BYTES_PER_SEC: f64 = 6.0 * 1024.0 * 1024.0;
+/// Bulk payload is paced above the encoder's 80 Mb/s ceiling. This is payload
+/// throughput; UDP, AEAD and fragment headers add their own wire overhead.
+/// Keep the queue bounded below so bursts cannot turn into stale video latency.
+const PACING_BYTES_PER_SEC: f64 = 10.5 * 1024.0 * 1024.0;
 const MAX_BULK_MESSAGES: usize = 8;
 const PATH_CHALLENGE: u64 = 1 << 63;
 

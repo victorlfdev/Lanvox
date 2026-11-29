@@ -674,18 +674,77 @@ fn new_decoder() -> Result<Decoder, String> {
 }
 
 pub struct TemporalDecoder {
-    decoder: Decoder,
+    decoder: Option<DecoderBackend>,
     dimensions: Option<(u32, u32)>,
     sequence: Option<u32>,
+}
+
+enum DecoderBackend {
+    OpenH264(Decoder),
+    #[cfg(windows)]
+    Hardware(super::hw_h264::HwDecoder),
+}
+
+impl DecoderBackend {
+    fn name(&self) -> String {
+        match self {
+            Self::OpenH264(_) => "OpenH264 CPU".into(),
+            #[cfg(windows)]
+            Self::Hardware(decoder) => format!("Media Foundation HW ({})", decoder.name()),
+        }
+    }
+
+    fn is_hardware(&self) -> bool {
+        #[cfg(windows)]
+        if matches!(self, Self::Hardware(_)) {
+            return true;
+        }
+        false
+    }
+
+    fn decode(&mut self, data: &[u8], width: u32, height: u32) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Self::OpenH264(decoder) => {
+                let Some(picture) = decoder.decode(data).map_err(|error| error.to_string())? else {
+                    return Ok(None);
+                };
+                if picture.dimensions() != (width as usize, height as usize) {
+                    return Err("Dimensões decodificadas não correspondem ao quadro".into());
+                }
+                let mut output =
+                    vec![0; picture_bytes(width, height).ok_or("Dimensões inválidas")?];
+                picture.write_rgba8(&mut output);
+                Ok(Some(output))
+            }
+            #[cfg(windows)]
+            Self::Hardware(decoder) => decoder.decode(data),
+        }
+    }
+
+    fn reset(&mut self) -> Result<(), String> {
+        match self {
+            Self::OpenH264(decoder) => *decoder = new_decoder()?,
+            #[cfg(windows)]
+            Self::Hardware(decoder) => decoder.reset()?,
+        }
+        Ok(())
+    }
 }
 
 impl TemporalDecoder {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            decoder: new_decoder()?,
+            decoder: None,
             dimensions: None,
             sequence: None,
         })
+    }
+
+    pub fn backend(&self) -> String {
+        self.decoder
+            .as_ref()
+            .map(DecoderBackend::name)
+            .unwrap_or_else(|| "inicializando decoder".into())
     }
 
     pub fn decode(&mut self, frame: &EncodedVideoFrame) -> Result<Option<Vec<u8>>, String> {
@@ -726,7 +785,29 @@ impl TemporalDecoder {
             if !has_sps || !has_idr {
                 return Err(invalid());
             }
-            self.decoder = new_decoder()?;
+            if self.dimensions != Some((frame.width, frame.height)) || self.decoder.is_none() {
+                #[cfg(windows)]
+                let backend = match super::hw_h264::HwDecoder::new(frame.width, frame.height, 60) {
+                    Ok(decoder) => DecoderBackend::Hardware(decoder),
+                    Err(error) => {
+                        eprintln!(
+                            "Decoder H.264 por hardware indisponível; usando OpenH264: {error}"
+                        );
+                        DecoderBackend::OpenH264(new_decoder()?)
+                    }
+                };
+                #[cfg(not(windows))]
+                let backend = DecoderBackend::OpenH264(new_decoder()?);
+                self.decoder = Some(backend);
+            } else if let Some(backend) = self.decoder.as_mut() {
+                if let Err(error) = backend.reset() {
+                    if !backend.is_hardware() {
+                        return Err(error);
+                    }
+                    eprintln!("Não foi possível reiniciar o decoder de hardware; usando OpenH264: {error}");
+                    self.decoder = Some(DecoderBackend::OpenH264(new_decoder()?));
+                }
+            }
             self.dimensions = Some((frame.width, frame.height));
         } else if self.dimensions != Some((frame.width, frame.height))
             || self
@@ -736,22 +817,42 @@ impl TemporalDecoder {
             self.sequence = None;
             return Err(invalid());
         }
-        let picture = self
-            .decoder
-            .decode(&frame.data)
-            .map_err(|error| error.to_string())?;
-        self.sequence = Some(frame.seq);
-        if let Some(picture) = picture {
-            if picture.dimensions() != (frame.width as usize, frame.height as usize) {
+        let decoded = self.decoder.as_mut().ok_or_else(invalid)?.decode(
+            &frame.data,
+            frame.width,
+            frame.height,
+        );
+        let picture = match decoded {
+            Ok(picture) => picture,
+            Err(error) => {
+                let hardware = self
+                    .decoder
+                    .as_ref()
+                    .is_some_and(DecoderBackend::is_hardware);
+                if !hardware {
+                    self.sequence = None;
+                    return Err(error);
+                }
+                eprintln!("Decoder H.264 por hardware falhou; voltando ao OpenH264: {error}");
+                self.decoder = Some(DecoderBackend::OpenH264(new_decoder()?));
                 self.sequence = None;
-                return Err(invalid());
+                if !frame.keyframe {
+                    self.dimensions = None;
+                    return Err(invalid());
+                }
+                self.decoder.as_mut().ok_or_else(invalid)?.decode(
+                    &frame.data,
+                    frame.width,
+                    frame.height,
+                )?
             }
-            let mut output = vec![0; bytes];
-            picture.write_rgba8(&mut output);
-            Ok(Some(output))
-        } else {
-            Ok(None)
+        };
+        self.sequence = Some(frame.seq);
+        if picture.as_ref().is_some_and(|pixels| pixels.len() != bytes) {
+            self.sequence = None;
+            return Err(invalid());
         }
+        Ok(picture)
     }
 }
 

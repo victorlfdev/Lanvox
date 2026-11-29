@@ -629,9 +629,8 @@ pub(super) fn streaming_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
         &mut app.settings.stream.share_audio,
         "Compartilhar áudio do aplicativo/sistema (Windows)",
     );
-    ui.checkbox(
-        &mut app.settings.stream.adaptive,
-        "Adaptar automaticamente resolução e FPS à rede",
+    ui.label(
+        RichText::new("Resolução e FPS permanecem fixos durante a transmissão. Em congestionamento, o app pode reduzir o bitrate e descartar quadros.").small().color(theme::color(theme::TEXT_MUTED)),
     );
     ui.label(RichText::new("Ao compartilhar uma janela, o áudio usa o processo escolhido; uma tela inteira usa a saída do sistema.").small());
     if let Some(share) = &app.share {

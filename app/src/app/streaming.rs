@@ -270,10 +270,19 @@ impl LanvoxApp {
         );
     }
 
-    pub fn stream_stats(&self, key: StreamKey) -> Option<(u32, u32, f32, f32, f32, f32)> {
+    pub fn stream_stats(&self, key: StreamKey) -> Option<(u32, u32, f32, f32, f32, f32, String)> {
         self.pictures.with(|map| {
-            map.get(&key)
-                .map(|p| (p.width, p.height, p.fps, p.kbps, p.decode_ms, p.queue_ms))
+            map.get(&key).map(|p| {
+                (
+                    p.width,
+                    p.height,
+                    p.fps,
+                    p.kbps,
+                    p.decode_ms,
+                    p.queue_ms,
+                    p.decoder.clone(),
+                )
+            })
         })
     }
 }

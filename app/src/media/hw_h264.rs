@@ -63,10 +63,26 @@ fn has_nal(data: &[u8], kind: u8) -> bool {
 }
 
 #[cfg(windows)]
-pub use imp::{GpuConvert, HwEncoder};
+pub use imp::{GpuConvert, HwDecoder, HwEncoder};
 
 #[cfg(not(windows))]
 pub struct HwEncoder;
+
+#[cfg(not(windows))]
+pub struct HwDecoder;
+
+#[cfg(not(windows))]
+impl HwDecoder {
+    pub fn new(_: u32, _: u32, _: u32) -> Result<Self, String> {
+        Err("Decodificação por GPU só está disponível no Windows".into())
+    }
+    pub fn name(&self) -> &str {
+        ""
+    }
+    pub fn decode(&mut self, _: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        Err("indisponível".into())
+    }
+}
 
 #[cfg(not(windows))]
 impl HwEncoder {
@@ -159,6 +175,404 @@ mod imp {
         gpu: Option<GpuConvert>,
         name: String,
         _runtime: MfRuntime,
+    }
+
+    /// Low latency H.264 hardware decoder. It requests packed RGB output so the
+    /// existing egui presentation path can keep using its RGBA picture store.
+    pub struct HwDecoder {
+        mft: IMFTransform,
+        width: u32,
+        height: u32,
+        fps: u32,
+        frame: u64,
+        out_size: u32,
+        provides_samples: bool,
+        stride: i32,
+        rgb_output: bool,
+        name: String,
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        staging: Option<ID3D11Texture2D>,
+        _manager: IMFDXGIDeviceManager,
+        _runtime: MfRuntime,
+    }
+
+    impl HwDecoder {
+        pub fn new(width: u32, height: u32, fps: u32) -> Result<Self, String> {
+            if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+                return Err("Dimensões inválidas para o decoder H.264".into());
+            }
+            let _enum_runtime = MfRuntime::start()?;
+            let (device, context) = super::super::wgc::create_device()?;
+            let mut token = 0u32;
+            let mut manager = None;
+            unsafe {
+                MFCreateDXGIDeviceManager(&mut token, &mut manager)
+                    .map_err(|e| err("DXGI device manager", e))?;
+            }
+            let manager = manager.ok_or("DXGI device manager indisponível")?;
+            unsafe { manager.ResetDevice(&device, token) }
+                .map_err(|e| err("DXGI decoder device", e))?;
+
+            let input = MFT_REGISTER_TYPE_INFO {
+                guidMajorType: MFMediaType_Video,
+                guidSubtype: MFVideoFormat_H264,
+            };
+            let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count = 0u32;
+            unsafe {
+                MFTEnumEx(
+                    MFT_CATEGORY_VIDEO_DECODER,
+                    MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                    Some(&input),
+                    None,
+                    &mut list,
+                    &mut count,
+                )
+                .map_err(|e| err("enumerar decoders H.264", e))?;
+            }
+            let mut activates = Vec::new();
+            if !list.is_null() {
+                unsafe {
+                    for i in 0..count as usize {
+                        if let Some(activate) = (*list.add(i)).take() {
+                            activates.push(activate);
+                        }
+                    }
+                    CoTaskMemFree(Some(list as *const _));
+                }
+            }
+            if activates.is_empty() {
+                return Err("Nenhum decoder H.264 por hardware foi encontrado".into());
+            }
+            let mut failures = Vec::new();
+            for activate in activates {
+                let runtime = MfRuntime::start()?;
+                match unsafe {
+                    Self::open(
+                        &activate, width, height, fps, &device, &context, &manager, runtime,
+                    )
+                } {
+                    Ok(decoder) => return Ok(decoder),
+                    Err(error) => failures.push(error),
+                }
+            }
+            Err(format!(
+                "Nenhum decoder H.264 por hardware pôde ser iniciado: {}",
+                failures.join("; ")
+            ))
+        }
+
+        unsafe fn open(
+            activate: &IMFActivate,
+            width: u32,
+            height: u32,
+            fps: u32,
+            device: &ID3D11Device,
+            context: &ID3D11DeviceContext,
+            manager: &IMFDXGIDeviceManager,
+            runtime: MfRuntime,
+        ) -> Result<Self, String> {
+            let mft: IMFTransform = activate
+                .ActivateObject()
+                .map_err(|e| err("ativar decoder H.264", e))?;
+            let attrs = mft.GetAttributes().ok();
+            if attrs
+                .as_ref()
+                .is_some_and(|a| a.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 1)
+            {
+                return Err("decoder H.264 assíncrono não suportado neste backend".into());
+            }
+            if let Some(attrs) = attrs {
+                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+            }
+            mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
+                .map_err(|e| err("conectar decoder à GPU", e))?;
+
+            let size = ((width as u64) << 32) | u64::from(height);
+            let rate = ((fps.max(1) as u64) << 32) | 1;
+            let aspect = (1u64 << 32) | 1;
+            let input = MFCreateMediaType().map_err(|e| err("tipo de entrada H.264", e))?;
+            input
+                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(|e| err("tipo H.264", e))?;
+            input
+                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .map_err(|e| err("tipo H.264", e))?;
+            input
+                .SetUINT64(&MF_MT_FRAME_SIZE, size)
+                .map_err(|e| err("dimensões H.264", e))?;
+            input
+                .SetUINT64(&MF_MT_FRAME_RATE, rate)
+                .map_err(|e| err("cadência H.264", e))?;
+            input
+                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect)
+                .map_err(|e| err("aspecto H.264", e))?;
+            input
+                .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(|e| err("entrelaçamento H.264", e))?;
+            mft.SetInputType(0, &input, 0)
+                .map_err(|e| err("configurar entrada H.264", e))?;
+
+            let output = [(&MFVideoFormat_RGB32, true), (&MFVideoFormat_NV12, false)]
+                .into_iter()
+                .find_map(|(subtype, rgb)| {
+                    let output = MFCreateMediaType().ok()?;
+                    output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
+                    output.SetGUID(&MF_MT_SUBTYPE, subtype).ok()?;
+                    output.SetUINT64(&MF_MT_FRAME_SIZE, size).ok()?;
+                    output.SetUINT64(&MF_MT_FRAME_RATE, rate).ok()?;
+                    output.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect).ok()?;
+                    output
+                        .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                        .ok()?;
+                    mft.SetOutputType(0, &output, 0).ok()?;
+                    Some((output, rgb))
+                })
+                .ok_or("decoder não oferece saída RGB32 nem NV12")?;
+            let (output, rgb_output) = output;
+
+            let info = mft
+                .GetOutputStreamInfo(0)
+                .map_err(|e| err("informações da saída", e))?;
+            let provides_samples = info.dwFlags
+                & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32
+                    | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32)
+                != 0;
+            let default_stride = if rgb_output { width * 4 } else { width };
+            let stride = output
+                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                .unwrap_or(default_stride) as i32;
+            let _ = mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(|e| err("iniciar decoder", e))?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(|e| err("iniciar fluxo decoder", e))?;
+            Ok(Self {
+                mft,
+                width,
+                height,
+                fps: fps.max(1),
+                frame: 0,
+                out_size: info
+                    .cbSize
+                    .max(width.saturating_mul(height).saturating_mul(4)),
+                provides_samples,
+                stride,
+                rgb_output,
+                name: friendly_name(activate),
+                device: device.clone(),
+                context: context.clone(),
+                staging: None,
+                _manager: manager.clone(),
+                _runtime: runtime,
+            })
+        }
+
+        pub fn name(&self) -> &str {
+            &self.name
+        }
+
+        pub fn reset(&mut self) -> Result<(), String> {
+            unsafe {
+                self.mft
+                    .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
+                    .map_err(|e| err("reiniciar decoder H.264", e))?;
+            }
+            self.frame = 0;
+            Ok(())
+        }
+
+        pub fn decode(&mut self, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+            if bytes.is_empty() || bytes.len() > 2 * 1024 * 1024 {
+                return Err("quadro H.264 fora do limite".into());
+            }
+            unsafe {
+                let buffer =
+                    MFCreateMemoryBuffer(bytes.len() as u32).map_err(|e| err("buffer H.264", e))?;
+                let mut ptr = std::ptr::null_mut();
+                let mut max = 0u32;
+                buffer
+                    .Lock(&mut ptr, Some(&mut max), None)
+                    .map_err(|e| err("mapear quadro H.264", e))?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+                buffer
+                    .Unlock()
+                    .map_err(|e| err("liberar quadro H.264", e))?;
+                buffer
+                    .SetCurrentLength(bytes.len() as u32)
+                    .map_err(|e| err("tamanho do quadro H.264", e))?;
+                let sample = MFCreateSample().map_err(|e| err("amostra H.264", e))?;
+                sample
+                    .AddBuffer(&buffer)
+                    .map_err(|e| err("anexar quadro H.264", e))?;
+                let time = (self.frame as i64).saturating_mul(10_000_000) / i64::from(self.fps);
+                sample
+                    .SetSampleTime(time)
+                    .map_err(|e| err("timestamp H.264", e))?;
+                sample
+                    .SetSampleDuration(10_000_000 / i64::from(self.fps))
+                    .map_err(|e| err("duração H.264", e))?;
+                self.frame = self.frame.wrapping_add(1);
+                self.mft
+                    .ProcessInput(0, &sample, 0)
+                    .map_err(|e| err("decodificar H.264", e))?;
+                self.take_output()
+            }
+        }
+
+        unsafe fn take_output(&mut self) -> Result<Option<Vec<u8>>, String> {
+            let supplied = if self.provides_samples {
+                None
+            } else {
+                let buffer =
+                    MFCreateMemoryBuffer(self.out_size).map_err(|e| err("buffer RGB", e))?;
+                let sample = MFCreateSample().map_err(|e| err("amostra RGB", e))?;
+                sample
+                    .AddBuffer(&buffer)
+                    .map_err(|e| err("anexar buffer RGB", e))?;
+                Some(sample)
+            };
+            let mut output = [MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: ManuallyDrop::new(supplied),
+                dwStatus: 0,
+                pEvents: ManuallyDrop::new(None),
+            }];
+            let mut status = 0u32;
+            let result = self.mft.ProcessOutput(0, &mut output, &mut status);
+            let sample = ManuallyDrop::take(&mut output[0].pSample);
+            let _events = ManuallyDrop::take(&mut output[0].pEvents);
+            match result {
+                Ok(()) => {}
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+                Err(e) => return Err(err("saída do decoder H.264", e)),
+            }
+            let Some(sample) = sample else {
+                return Ok(None);
+            };
+            let buffer = sample
+                .ConvertToContiguousBuffer()
+                .map_err(|e| err("buffer decodificado", e))?;
+            let (data, stride) = if let Ok(dxgi) = buffer.cast::<IMFDXGIBuffer>() {
+                self.copy_dxgi_output(&dxgi)?
+            } else {
+                let mut ptr = std::ptr::null_mut();
+                let mut len = 0u32;
+                buffer
+                    .Lock(&mut ptr, None, Some(&mut len))
+                    .map_err(|e| err("mapear quadro decodificado", e))?;
+                if ptr.is_null() || len == 0 {
+                    buffer
+                        .Unlock()
+                        .map_err(|e| err("liberar quadro decodificado", e))?;
+                    return Ok(None);
+                }
+                let data = std::slice::from_raw_parts(ptr as *const u8, len as usize).to_vec();
+                buffer
+                    .Unlock()
+                    .map_err(|e| err("liberar quadro decodificado", e))?;
+                (data, self.stride.unsigned_abs() as usize)
+            };
+            let rgba = if self.rgb_output {
+                let row_bytes = self.width as usize * 4;
+                if stride < row_bytes || data.len() < stride.saturating_mul(self.height as usize) {
+                    return Err("saída RGB do decoder tem stride inválido".into());
+                }
+                let mut rgba = vec![0; row_bytes * self.height as usize];
+                for y in 0..self.height as usize {
+                    let src_y = if self.stride < 0 {
+                        self.height as usize - 1 - y
+                    } else {
+                        y
+                    };
+                    let src = &data[src_y * stride..src_y * stride + row_bytes];
+                    let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
+                    for (src, dst) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                        dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+                    }
+                }
+                rgba
+            } else {
+                let w = self.width as usize;
+                let h = self.height as usize;
+                let y_bytes = stride.saturating_mul(h);
+                if stride < w || data.len() < y_bytes.saturating_add(stride.saturating_mul(h / 2)) {
+                    return Err("saída NV12 do decoder tem stride inválido".into());
+                }
+                let mut rgba = vec![0; w * h * 4];
+                for y in 0..h {
+                    for x in 0..w {
+                        let luma = i32::from(data[y * stride + x]).saturating_sub(16).max(0);
+                        let uv = y_bytes + (y / 2) * stride + (x & !1);
+                        let u = i32::from(data[uv]) - 128;
+                        let v = i32::from(data[uv + 1]) - 128;
+                        let at = (y * w + x) * 4;
+                        rgba[at] = ((298 * luma + 409 * v + 128) >> 8).clamp(0, 255) as u8;
+                        rgba[at + 1] =
+                            ((298 * luma - 100 * u - 208 * v + 128) >> 8).clamp(0, 255) as u8;
+                        rgba[at + 2] = ((298 * luma + 516 * u + 128) >> 8).clamp(0, 255) as u8;
+                        rgba[at + 3] = 255;
+                    }
+                }
+                rgba
+            };
+            Ok(Some(rgba))
+        }
+
+        unsafe fn copy_dxgi_output(
+            &mut self,
+            buffer: &IMFDXGIBuffer,
+        ) -> Result<(Vec<u8>, usize), String> {
+            let mut raw = std::ptr::null_mut();
+            buffer
+                .GetResource(&ID3D11Texture2D::IID, &mut raw)
+                .map_err(|e| err("obter textura decodificada", e))?;
+            if raw.is_null() {
+                return Err("decoder retornou uma textura vazia".into());
+            }
+            let texture = ID3D11Texture2D::from_raw(raw);
+            if self.staging.is_none() {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                texture.GetDesc(&mut desc);
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.MiscFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                let mut staging = None;
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut staging))
+                    .map_err(|e| err("criar textura staging do decoder", e))?;
+                self.staging = staging;
+            }
+            let staging = self
+                .staging
+                .as_ref()
+                .ok_or("textura staging do decoder indisponível")?;
+            self.context.CopyResource(staging, &texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| err("mapear textura staging do decoder", e))?;
+            let pitch = mapped.RowPitch as usize;
+            let rows = if self.rgb_output {
+                self.height as usize
+            } else {
+                self.height as usize * 3 / 2
+            };
+            let data = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rows).to_vec();
+            self.context.Unmap(staging, 0);
+            Ok((data, pitch))
+        }
+    }
+
+    impl Drop for HwDecoder {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            }
+        }
     }
 
     fn err(context: &str, e: windows::core::Error) -> String {
