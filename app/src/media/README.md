@@ -9,7 +9,7 @@ Este é o guia de navegação para mudanças em captura, áudio, codificação, 
 | Configuração e captura de tela | `screen.rs` | Fontes, resolução, cadência, sessão de captura, fila de quadros recentes e estatísticas. |
 | Captura Windows | `wgc.rs` | Windows Graphics Capture e compartilhamento de texturas D3D11. |
 | Conversão e JPEG | `codec.rs` | Formatos de pixel, escala, JPEG, tiles e controle de taxa. |
-| H.264 de hardware | `vulkan_h264.rs`, `hw_h264.rs` | Encoder Vulkan Video e backend Media Foundation. |
+| H.264 de hardware | `vulkan_h264.rs`, `hw_h264.rs` | Encoder Vulkan Video e Media Foundation; durante movimento, o seletor pode trocar uma vez para MF se Vulkan gerar menos da metade da cadência de captura por duas janelas. |
 | Seleção temporal/fallback | `temporal.rs` | Ciclo de vida do encoder/decoder e troca entre backends. |
 | Bitrate | `bitrate.rs` | Pisos, tetos, alocação de orçamento e controlador adaptativo. |
 | Decodificação e quadros recebidos | `video.rs` | Armazenamento por stream, fila de decodificação e pedido de recuperação. |

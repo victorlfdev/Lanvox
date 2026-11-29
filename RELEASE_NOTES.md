@@ -1,3 +1,10 @@
+# Lanvox 0.4.2
+
+- O compartilhamento monitora a cadência de captura e a saída H.264. No Windows, se Vulkan Video produzir menos da metade da cadência capturada por duas janelas consecutivas, o encoder troca uma vez para Media Foundation por GPU e solicita um keyframe para recuperar o fluxo.
+- A troca de backend preserva a resolução e o FPS escolhidos; as métricas exibem captura, saída, filas, perdas e backend ativo para localizar gargalos.
+- A saída por Media Foundation após a troca ainda precisa ser medida em uma sessão real com duas máquinas; não há garantia de 60 fps quando o hardware ou a rede não sustentam o perfil.
+
+Esta atualização mantém o protocolo 7. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele.
 # Lanvox 0.4.1
 
 - O compartilhamento mantém a resolução e o FPS selecionados durante a transmissão; congestionamento pode causar perda de quadros sem reduzir esses valores automaticamente.

@@ -125,7 +125,7 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
                     s.width, s.height, s.capture_fps, s.encoded_fps, s.fps, s.codec
                 );
                 let detail = format!(
-                    "{} · {} · bitrate {:.1} Mb/s (alvo {:.1})\nCaptura: {:.0} fps, {} eventos, {} mapas ocupados\nCodificação: {:.0} fps, {:.1} ms por quadro\nTransporte: fila {} KB, {} descartes\nEstado: {}",
+                    "{} · {} · bitrate {:.1} Mb/s (alvo {:.1})\nCaptura: {:.0} fps, {} eventos, {} mapas ocupados\nCodificação: saída {:.0} fps, {:.1} ms por quadro\nTransporte: fila {} KB, {} descartes\nEstado: {}",
                     share.source_name,
                     preset,
                     s.kbps / 1000.0,

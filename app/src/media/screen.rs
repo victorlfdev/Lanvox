@@ -1301,6 +1301,29 @@ impl ScreenShare {
                             );
                             let encoder_underproducing =
                                 encoder_is_lagging(offered_fps, handled_fps, target_fps);
+                            #[cfg(windows)]
+                            let switched_encoder = if watching {
+                                motion.as_mut().is_some_and(|video| {
+                                    video.fallback_slow_vulkan_to_media_foundation(
+                                        capture_fps,
+                                        stats.lock().encoded_fps,
+                                    )
+                                })
+                            } else {
+                                false
+                            };
+                            #[cfg(windows)]
+                            if switched_encoder {
+                                if let Some(video) = motion.as_ref() {
+                                    shown_backend = video.backend();
+                                    stats.lock().codec = format!("H.264 ({shown_backend})");
+                                }
+                                // A new encoder has no reference to the previous
+                                // bitstream; request an IDR before sending deltas.
+                                needs_keyframe = true;
+                                keyframes.screen.store(true, Ordering::SeqCst);
+                                ctx.request_repaint();
+                            }
                             // Real congestion: the send queue overflowed, the queue is
                             // deeply backed up, or pacing swallowed most captures.
                             let slow = skipped_window > settings.fps.max(1) / 2;

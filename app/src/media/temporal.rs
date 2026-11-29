@@ -25,6 +25,9 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 /// Vulkan video encoding.
 trait HwBackend {
     fn name(&self) -> String;
+    fn is_vulkan_video(&self) -> bool {
+        false
+    }
     fn size(&self) -> (u32, u32);
     fn set_bitrate(&mut self, bitrate: u32) -> Result<(), String>;
     fn encode(
@@ -77,6 +80,9 @@ impl HwBackend for super::hw_h264::HwEncoder {
 impl HwBackend for super::vulkan_h264::VulkanEncoder {
     fn name(&self) -> String {
         self.name().to_string()
+    }
+    fn is_vulkan_video(&self) -> bool {
+        true
     }
     fn size(&self) -> (u32, u32) {
         self.size()
@@ -131,6 +137,9 @@ pub struct TemporalEncoder {
     /// Accumulated GPU encoder waits (NeedInput, output) since last read, in ms.
     hw_need_ms: f32,
     hw_out_ms: f32,
+    hw_underproducing_windows: u8,
+    vulkan_mf_fallback_attempted: bool,
+    force_next_keyframe: bool,
     #[cfg(windows)]
     gpu_device: Option<(ID3D11Device, ID3D11DeviceContext)>,
 }
@@ -233,6 +242,7 @@ impl TemporalEncoder {
         if crate::branding::env_flag("LANVOX_H264_SOFTWARE") {
             self.hw = HwState::Off;
         }
+        let force = force || std::mem::take(&mut self.force_next_keyframe);
         let result = self.encode_hw_common(frame.width, frame.height, |hw| {
             hw.encode_texture(frame, force)
         });
@@ -365,6 +375,67 @@ impl TemporalEncoder {
         self.bitrate = bitrate.clamp(128_000, 80_000_000);
     }
 
+    /// Move off Vulkan Video when changing pictures are accepted at the target
+    /// cadence but encoded output remains below half that rate for two windows.
+    /// Media Foundation consumes the NV12 GPU surface directly, avoiding the
+    /// per-frame D3D11 readback used by the Vulkan byte-input path.
+    #[cfg(windows)]
+    pub fn fallback_slow_vulkan_to_media_foundation(
+        &mut self,
+        input_fps: f32,
+        output_fps: f32,
+    ) -> bool {
+        let active_vulkan = matches!(
+            self.hw,
+            HwState::Active(ref hw, _) if hw.is_vulkan_video()
+        );
+        if !active_vulkan || self.vulkan_mf_fallback_attempted {
+            self.hw_underproducing_windows = 0;
+            return false;
+        }
+
+        if input_fps >= self.fps as f32 * 0.5 && output_fps < input_fps * 0.5 {
+            self.hw_underproducing_windows = self.hw_underproducing_windows.saturating_add(1);
+        } else {
+            self.hw_underproducing_windows = 0;
+        }
+        if self.hw_underproducing_windows < 2 {
+            return false;
+        }
+
+        self.vulkan_mf_fallback_attempted = true;
+        let HwState::Active(hw, _) = &self.hw else {
+            return false;
+        };
+        let (width, height) = hw.size();
+        let Some((device, context)) = self.gpu_device.as_ref() else {
+            eprintln!("Vulkan Video subproduz quadros, mas o dispositivo D3D11 não está disponível para fallback");
+            return false;
+        };
+        let encoder = match super::hw_h264::HwEncoder::new_with_device(
+            width,
+            height,
+            self.fps,
+            self.bitrate,
+            device,
+            context,
+        ) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                eprintln!("Vulkan Video subproduz quadros; Media Foundation indisponível: {error}");
+                return false;
+            }
+        };
+
+        eprintln!(
+            "Vulkan Video produziu {output_fps:.0} fps de {input_fps:.0} entradas por duas janelas; alternando para Media Foundation GPU"
+        );
+        self.hw = HwState::Active(Box::new(encoder), false);
+        self.hw_underproducing_windows = 0;
+        self.force_next_keyframe = true;
+        true
+    }
+
     pub fn new(bitrate: u32, fps: u32, screen: bool) -> Result<Self, String> {
         let encoder = Self::build_encoder(bitrate, fps, screen)?;
         Ok(Self {
@@ -378,6 +449,9 @@ impl TemporalEncoder {
             hw: HwState::Untried,
             hw_need_ms: 0.0,
             hw_out_ms: 0.0,
+            hw_underproducing_windows: 0,
+            vulkan_mf_fallback_attempted: false,
+            force_next_keyframe: false,
             #[cfg(windows)]
             gpu_device: None,
         })
