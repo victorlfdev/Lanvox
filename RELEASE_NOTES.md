@@ -1,3 +1,9 @@
+# Lanvox 0.4.4
+
+- Correção de segurança nas dependências da conexão cifrada: `snow` 0.10.3 (RUSTSEC-2026-0626) e `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620).
+
+Esta atualização mantém o protocolo 7. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele.
+
 # Lanvox 0.4.3
 
 - Telas compartilhadas abrem automaticamente na chamada. **Parar de assistir** suspende imagem e áudio daquela tela, e **Assistir transmissão** retoma.
