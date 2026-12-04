@@ -267,6 +267,8 @@ impl LanvoxApp {
     pub(super) fn connection_lost(&mut self, reason: String) {
         self.preserve_voice_note();
         self.stop_media();
+        self.unwatched.clear();
+        self.leaving_voice = false;
         *self.audio_shared.sender.lock() = None;
         self.client = None;
         self.connecting = false;
@@ -291,6 +293,7 @@ impl LanvoxApp {
         self.save_drafts();
         self.cancel_connection();
         self.leave_voice();
+        self.leaving_voice = false;
         *self.audio_shared.sender.lock() = None;
         self.client = None;
         self.view = None;

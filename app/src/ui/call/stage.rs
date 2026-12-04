@@ -2,10 +2,21 @@ use super::*;
 
 /// The big view of one stream, with its overlay controls.
 pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, fullscreen: bool) {
+    video_stage(app, ui, key, fullscreen, false);
+}
+
+fn video_stage(
+    app: &mut LanvoxApp,
+    ui: &mut egui::Ui,
+    key: StreamKey,
+    fullscreen: bool,
+    popout: bool,
+) {
     let ctx = ui.ctx().clone();
     let rect = ui.max_rect();
     let me = app.me();
     let own = key.0 == me;
+    let screen = key.1 == StreamKind::Screen;
     let painter = ui.painter_at(rect);
     painter.rect_filled(
         rect,
@@ -21,7 +32,7 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
-            if key.1 == StreamKind::Screen {
+            if screen {
                 app.paint_cursor(&ctx, &painter, fit, key.0);
             }
         }
@@ -39,7 +50,7 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
 
     // Right click on the picture adjusts the stream's volume (added before the buttons so
     // they stay on top).
-    if !own && key.1 == StreamKind::Screen {
+    if !own && screen {
         let owner_name = app
             .view
             .as_ref()
@@ -77,7 +88,13 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
         .as_ref()
         .and_then(|v| v.stream(key.0, key.1))
         .map(|s| s.label.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            if screen {
+                "Tela".into()
+            } else {
+                "Câmera".into()
+            }
+        });
     let live = Rect::from_min_size(bar.left_top() + vec2(12.0, 13.0), vec2(58.0, 18.0));
     painter.rect_filled(live, 4.0, theme::RED);
     painter.text(
@@ -87,14 +104,17 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
         FontId::proportional(11.0),
         Color32::WHITE,
     );
-    let title = if own {
-        format!("Sua transmissão — {label}")
-    } else {
-        format!("{name} — {label}")
+    let title = match (own, screen) {
+        (true, true) => format!("Sua transmissão — {label}"),
+        (true, false) => "Sua câmera".to_string(),
+        (false, _) => format!("{name} — {label}"),
     };
+    let buttons =
+        1 + usize::from(screen) + usize::from(!popout) + usize::from(!popout && !fullscreen);
+    let text_right = (bar.right() - 12.0 - 36.0 * buttons as f32).max(live.right() + 10.0);
     let title_clip = Rect::from_min_max(
         pos2(live.right() + 10.0, bar.top()),
-        pos2((bar.right() - 120.0).max(live.right() + 10.0), bar.bottom()),
+        pos2(text_right, bar.bottom()),
     );
     let title_painter = painter.with_clip_rect(title_clip);
     title_painter.text(
@@ -110,7 +130,7 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
         Sense::hover(),
     )
     .on_hover_text(title);
-    let (stats, stats_detail) = if own {
+    let (stats, stats_detail) = if own && screen {
         app.share.as_ref().map_or_else(
             || (String::new(), String::new()),
             |share| {
@@ -121,15 +141,16 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
                     share.settings.fps
                 );
                 let summary = format!(
-                    "{preset} · {}×{} · cap {:.0}/enc {:.0}/out {:.0} fps · {}",
-                    s.width, s.height, s.capture_fps, s.encoded_fps, s.fps, s.codec
+                    "{preset} · {}×{} · prévia {:.0}/cap {:.0}/enc {:.0}/env {:.0} fps · {}",
+                    s.width, s.height, s.preview_fps, s.capture_fps, s.encoded_fps, s.fps, s.codec
                 );
                 let detail = format!(
-                    "{} · {} · bitrate {:.1} Mb/s (alvo {:.1})\nCaptura: {:.0} fps, {} eventos, {} mapas ocupados\nCodificação: saída {:.0} fps, {:.1} ms por quadro\nTransporte: fila {} KB, {} descartes\nEstado: {}",
+                    "{} · {} · bitrate {:.1} Mb/s (alvo {:.1})\nPrévia local: {:.0} fps\nCaptura: {:.0} fps, {} eventos, {} mapas ocupados\nCodificação: saída {:.0} fps, {:.1} ms por quadro\nTransporte: fila {} KB, {} descartes\nEstado: {}",
                     share.source_name,
                     preset,
                     s.kbps / 1000.0,
                     s.target_bps as f64 / 1_000_000.0,
+                    s.preview_fps,
                     s.capture_fps,
                     s.capture_events,
                     s.capture_busy,
@@ -156,7 +177,7 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
     };
     let stats_clip = Rect::from_min_max(
         pos2(live.right() + 10.0, bar.center().y + 1.0),
-        pos2((bar.right() - 120.0).max(live.right() + 10.0), bar.bottom()),
+        pos2(text_right, bar.bottom()),
     );
     painter.with_clip_rect(stats_clip).text(
         pos2(live.right() + 10.0, bar.center().y + 9.0),
@@ -196,15 +217,17 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
         icons::paint(ui.painter(), r.shrink(7.0), icon, Color32::WHITE);
         resp.clicked()
     };
-    if button(
-        ui,
-        Icon::Close,
-        if own {
-            "Parar transmissão"
-        } else {
-            "Parar de assistir"
-        },
-    ) {
+    if screen
+        && button(
+            ui,
+            Icon::Close,
+            if own {
+                "Parar transmissão"
+            } else {
+                "Parar de assistir"
+            },
+        )
+    {
         if own {
             app.stop_share();
         } else {
@@ -214,17 +237,35 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
     }
     if button(
         ui,
-        Icon::Expand,
-        if fullscreen {
-            "Sair da tela cheia"
+        Icon::Grid,
+        if popout {
+            "Voltar à chamada"
         } else {
-            "Tela cheia"
+            "Voltar à grade"
         },
     ) {
+        if popout {
+            app.focus_video(key);
+        } else {
+            app.focused = None;
+        }
+        return;
+    }
+    if !popout
+        && button(
+            ui,
+            Icon::Expand,
+            if fullscreen {
+                "Sair da tela cheia"
+            } else {
+                "Tela cheia"
+            },
+        )
+    {
         app.fullscreen = !fullscreen;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(app.fullscreen));
     }
-    if !fullscreen && button(ui, Icon::PopOut, "Abrir em outra janela") {
+    if !popout && !fullscreen && button(ui, Icon::PopOut, "Abrir em outra janela") {
         app.popout = Some(key);
         app.focused = None;
     }
@@ -237,17 +278,23 @@ pub fn stream_stage(app: &mut LanvoxApp, ui: &mut egui::Ui, key: StreamKey, full
 /// A separate window showing one stream.
 pub fn popout(app: &mut LanvoxApp, ctx: &egui::Context) {
     let Some(key) = app.popout else { return };
-    let title = app
-        .view
-        .as_ref()
-        .map(|v| {
-            if key.0 == v.me {
-                "Sua transmissão".to_string()
+    let title = match (key.0 == app.me(), key.1) {
+        (true, StreamKind::Screen) => "Sua transmissão".to_string(),
+        (true, StreamKind::Camera) => "Sua câmera".to_string(),
+        (false, kind) => {
+            let subject = if kind == StreamKind::Screen {
+                "Transmissão"
             } else {
-                format!("Transmissão de {}", v.user_name(key.0))
-            }
-        })
-        .unwrap_or_else(|| "Transmissão".into());
+                "Câmera"
+            };
+            let name = app
+                .view
+                .as_ref()
+                .map(|v| v.user_name(key.0))
+                .unwrap_or_default();
+            format!("{subject} de {name}")
+        }
+    };
     let mut close = false;
     ctx.show_viewport_immediate(
         egui::ViewportId::from_hash_of("stream-popout"),
@@ -262,50 +309,14 @@ pub fn popout(app: &mut LanvoxApp, ctx: &egui::Context) {
             egui::CentralPanel::default()
                 .frame(Frame::new().fill(theme::color(theme::CALL_BG)))
                 .show(ui, |ui| {
-                    let rect = ui.max_rect();
-                    let ctx = ui.ctx().clone();
-                    match app.texture_for(&ctx, key) {
-                        Some((tex, size)) => {
-                            let fit = contain(rect, size);
-                            ui.painter().image(
-                                tex,
-                                fit,
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                            if key.1 == StreamKind::Screen {
-                                let painter = ui.painter().clone();
-                                app.paint_cursor(&ctx, &painter, fit, key.0);
-                            }
-                        }
-                        None => {
-                            ui.painter().text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                crate::media::openh264_runtime::waiting_text(),
-                                FontId::proportional(16.0),
-                                theme::TEXT_MUTED,
-                            );
-                        }
-                    }
-                    if key.0 != app.me() && key.1 == StreamKind::Screen {
-                        let owner_name = app
-                            .view
-                            .as_ref()
-                            .map(|v| v.user_name(key.0))
-                            .unwrap_or_default();
-                        app.stream_audio(key.0, &owner_name);
-                        let resp =
-                            ui.interact(rect, ui.scope_id().with("popout-audio"), Sense::click());
-                        stream_audio_menu(app, &resp, key.0, &owner_name);
-                    }
-                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                    video_stage(app, ui, key, false, true);
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(33));
                 });
         },
     );
-    if close {
-        app.popout = None;
-        app.focused = Some(key);
+    if close && app.popout == Some(key) {
+        app.focus_video(key);
     }
 }
 
@@ -453,4 +464,50 @@ pub(super) fn controls(app: &mut LanvoxApp, ui: &mut egui::Ui, chat_channel: Opt
             app.leave_voice();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn returning_from_the_stage_keeps_the_screen_subscription() {
+        let (mut app, ctx) = crate::app::ui_regressions::fixture();
+        let key = (3, StreamKind::Screen);
+        app.watching.insert(key);
+        app.focus_video(key);
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(540.0, 304.0));
+        let pos = rect.right_top() + vec2(-60.0, 22.0);
+        let frame = |app: &mut LanvoxApp, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect.expand(10.0)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut stage = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    stream_stage(app, &mut stage, key, false);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new());
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(app.focused, None);
+        assert!(app.watching.contains(&key));
+    }
 }

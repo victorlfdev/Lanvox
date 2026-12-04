@@ -130,6 +130,7 @@ pub struct LanvoxApp {
     pub audio: Option<AudioEngine>,
     /// Set while a voice join is sent but the server has not yet confirmed it.
     pub voice_join: Option<(Instant, ChannelId)>,
+    leaving_voice: bool,
     pub pictures: PictureStore,
     pub decoder: Decoder,
     pub textures: HashMap<StreamKey, (egui::TextureHandle, u64)>,
@@ -260,6 +261,7 @@ impl LanvoxApp {
             mixer,
             audio: None,
             voice_join: None,
+            leaving_voice: false,
             pictures,
             decoder,
             textures: HashMap::new(),
@@ -434,7 +436,6 @@ impl LanvoxApp {
                     && !self.new_host_pending,
             );
         }
-        self.auto_watch_streams();
         let actions: Vec<_> = self.desktop_events.try_iter().collect();
         for action in actions {
             use crate::notifications::DesktopAction;
@@ -506,6 +507,7 @@ impl LanvoxApp {
         self.poll_file_task(ctx);
         self.poll_connection(ctx);
         self.poll_network();
+        self.auto_watch_streams();
         self.remember_destination();
         self.poll_background_hosts(ctx);
         let pause_voice_note = self.voice_note.as_ref().is_some_and(|note| {
@@ -576,6 +578,7 @@ impl LanvoxApp {
         if let Some(err) = cam_err {
             self.notify(err);
             self.camera = None;
+            self.clear_video((self.me(), StreamKind::Camera));
             self.send(ClientMsg::StopStream(StreamKind::Camera));
         }
         let preview_err = self

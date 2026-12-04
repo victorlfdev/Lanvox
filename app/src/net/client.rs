@@ -238,6 +238,9 @@ impl Client {
                                 let media =
                                     super::datagram::connect(address, token, key, move |message| {
                                         let sender = ClientSender::new(callback_outbox.clone());
+                                        if sender.is_closed() {
+                                            return;
+                                        }
                                         match message {
                                             ServerMsg::AudioEncoded {
                                                 from,
@@ -250,7 +253,9 @@ impl Client {
                                                 seq,
                                                 sent_micros,
                                                 packet,
-                                            } => mixer.push_stream(from, seq, sent_micros, &packet),
+                                            } => decoder.while_watching_screen(from, || {
+                                                mixer.push_stream(from, seq, sent_micros, &packet);
+                                            }),
                                             ServerMsg::Audio { from, seq, pcm } => {
                                                 mixer.push(from, seq, &pcm)
                                             }
@@ -284,13 +289,16 @@ impl Client {
                                 sent_micros,
                                 packet,
                             } => {
-                                mixer.push_stream(from, seq, sent_micros, &packet);
+                                decoder.while_watching_screen(from, || {
+                                    mixer.push_stream(from, seq, sent_micros, &packet);
+                                });
                             }
                             ServerMsg::StreamStopped { owner, kind } => {
                                 if kind == StreamKind::Screen {
-                                    mixer.stop_stream(owner);
+                                    decoder.unwatch_screen(owner, &mixer);
+                                } else {
+                                    decoder.forget(owner, kind, ClientSender::new(outbox.clone()));
                                 }
-                                decoder.forget(owner, kind, ClientSender::new(outbox.clone()));
                                 let _ = tx.send(NetEvent::Server(ServerMsg::StreamStopped {
                                     owner,
                                     kind,

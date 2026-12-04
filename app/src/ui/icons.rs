@@ -20,6 +20,7 @@ pub enum Icon {
     Plus,
     Users,
     Expand,
+    Grid,
     Close,
     Signal,
     Home,
@@ -213,6 +214,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ] {
                 p.line_segment([a, b], s);
                 p.line_segment([a, d], s);
+            }
+        }
+        Icon::Grid => {
+            for (x, y) in [(4.0, 4.0), (14.0, 4.0), (4.0, 14.0), (14.0, 14.0)] {
+                p.rect_stroke(
+                    Rect::from_min_max(at(x, y), at(x + 6.0, y + 6.0)),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         Icon::Close => {

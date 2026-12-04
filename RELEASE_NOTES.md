@@ -1,3 +1,13 @@
+# Lanvox 0.4.3
+
+- Telas compartilhadas abrem automaticamente na chamada. **Parar de assistir** suspende imagem e áudio daquela tela, e **Assistir transmissão** retoma.
+- Câmeras e telas podem ser destacadas com um clique; **Voltar à grade** remove o destaque sem interromper a transmissão. A janela separada ganhou os mesmos controles.
+- Voz recebida com ganho de 3 dB antes do limitador.
+- Pacotes atrasados de uma tela que você parou de assistir são descartados e não reaparecem na imagem nem no áudio.
+- No Windows, a prévia local da captura por GPU é lida sem bloquear a codificação; o palco mostra o FPS da prévia.
+
+Esta atualização mantém o protocolo 7. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele.
+
 # Lanvox 0.4.2
 
 - O compartilhamento monitora a cadência de captura e a saída H.264. No Windows, se Vulkan Video produzir menos da metade da cadência capturada por duas janelas consecutivas, o encoder troca uma vez para Media Foundation por GPU e solicita um keyframe para recuperar o fluxo.

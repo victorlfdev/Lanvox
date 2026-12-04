@@ -221,6 +221,54 @@ fn chat_voice_and_screen_share_are_relayed() {
     assert_eq!(owner, a);
     assert!(frame.keyframe);
 
+    write_packet(
+        &mut bw,
+        &ClientMsg::Unwatch {
+            owner: a,
+            kind: StreamKind::Screen,
+        },
+    )
+    .unwrap();
+    wait_for(&mut ar, |msg| {
+        matches!(
+            msg,
+            ServerMsg::Viewers {
+                kind: StreamKind::Screen,
+                count: 0
+            }
+        )
+    });
+    write_packet(
+        &mut bw,
+        &ClientMsg::Watch {
+            owner: a,
+            kind: StreamKind::Screen,
+        },
+    )
+    .unwrap();
+    wait_for(&mut ar, |msg| {
+        matches!(
+            msg,
+            ServerMsg::Viewers {
+                kind: StreamKind::Screen,
+                count: 1
+            }
+        )
+    });
+    let resumed = enc.encode(&pic, 64, 64, 80, true).unwrap();
+    write_packet(
+        &mut aw,
+        &ClientMsg::Frame {
+            kind: StreamKind::Screen,
+            frame: resumed,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        wait_for(&mut br, |msg| matches!(msg, ServerMsg::Frame { .. })),
+        ServerMsg::Frame { owner, frame, .. } if owner == a && frame.keyframe
+    ));
+
     // An unchanged picture sends nothing; one changed tile sends one tile.
     assert!(enc.encode(&pic, 64, 64, 80, false).is_none());
     let mut pic2 = vec![200u8; 128 * 64 * 4];

@@ -32,7 +32,9 @@ impl LanvoxApp {
     }
 
     pub fn join_voice(&mut self, channel: ChannelId) {
-        if self.view.as_ref().map(|v| v.my_voice().channel) == Some(Some(channel)) {
+        if !self.leaving_voice
+            && self.view.as_ref().map(|v| v.my_voice().channel) == Some(Some(channel))
+        {
             return;
         }
         if self
@@ -43,6 +45,7 @@ impl LanvoxApp {
         {
             self.stop_media();
         }
+        self.leaving_voice = false;
         self.send(ClientMsg::JoinVoice { channel });
         self.voice_join = Some((Instant::now(), channel));
         if !self.demo {
@@ -138,19 +141,13 @@ impl LanvoxApp {
             self.send(ClientMsg::StopStream(StreamKind::Camera));
         }
         let me = self.me();
-        self.pictures.remove((me, StreamKind::Screen));
-        self.pictures.remove((me, StreamKind::Camera));
-        for key in self.watching.drain() {
-            if let Some(c) = &self.client {
-                c.send(ClientMsg::Unwatch {
-                    owner: key.0,
-                    kind: key.1,
-                });
-            }
+        self.clear_video((me, StreamKind::Screen));
+        self.clear_video((me, StreamKind::Camera));
+        let watched: Vec<_> = self.watching.iter().copied().collect();
+        for key in watched {
+            self.unsubscribe_screen(key);
         }
-        self.unwatched.clear();
         self.focused = None;
-        self.fullscreen = false;
         self.popout = None;
         if !self.audio_shared.mic_test.load(Ordering::Relaxed) {
             self.audio = None;
@@ -207,6 +204,7 @@ impl LanvoxApp {
     pub fn leave_voice(&mut self) {
         if let Some(ch) = self.view.as_ref().and_then(|v| v.my_voice().channel) {
             self.dismissed_calls.insert(ch);
+            self.leaving_voice = true;
         }
         self.voice_join = None;
         self.stop_media();

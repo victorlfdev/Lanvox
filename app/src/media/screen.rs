@@ -520,6 +520,7 @@ pub struct ShareStats {
     pub audio_active: bool,
     pub audio_error: Option<String>,
     pub capture_fps: f32,
+    pub preview_fps: f32,
     pub capture_events: u32,
     pub capture_busy: u32,
     pub encoded_fps: f32,
@@ -881,7 +882,21 @@ impl ScreenShare {
                     let mut last_idr = Instant::now() - MIN_KEYFRAME_GAP;
                     // The local preview does not need every frame.
                     let mut last_preview = Instant::now() - PREVIEW_GAP;
+                    let mut preview_frames = 0u32;
                     let mut preview_stale = false;
+                    #[cfg(windows)]
+                    let mut gpu_preview = super::wgc::PreviewReadback::default();
+                    #[cfg(windows)]
+                    let mut pending_preview = None;
+                    #[cfg(windows)]
+                    let mut last_preview_copy = Instant::now() - PREVIEW_GAP;
+                    let publish_preview = |pixels: &[u8], sw, sh, format| {
+                        let (w, h) = settings.dimensions(sw, sh);
+                        let (w, h) = preview_dimensions(w, h);
+                        let rgba = scale_to_rgba(pixels, sw, sh, w, h, format);
+                        preview.put((me, StreamKind::Screen), w, h, rgba, 0);
+                        ctx.request_repaint();
+                    };
                     while !stop.load(Ordering::SeqCst) && !sender.is_closed() {
                         if let Some((active, error)) = &audio_health {
                             let mut health = stats.lock();
@@ -895,6 +910,51 @@ impl ScreenShare {
                             break;
                         }
                         let work_started = Instant::now();
+                        #[cfg(windows)]
+                        if let Some((device, context)) = &gpu_device {
+                            match &grabbed {
+                                Some(Capture::Gpu(frame)) => {
+                                    pending_preview = Some(frame.clone());
+                                    preview_stale = false;
+                                }
+                                Some(Capture::Cpu(..)) => {
+                                    gpu_preview = super::wgc::PreviewReadback::default();
+                                    pending_preview = None;
+                                }
+                                None => {}
+                            }
+                            if !matches!(&grabbed, Some(Capture::Cpu(..))) {
+                                if last_preview.elapsed() >= PREVIEW_GAP {
+                                    let picture = gpu_preview.poll(context, |pixels, pitch, size| {
+                                        let (w, h) = settings.dimensions(size.0, size.1);
+                                        let (w, h) = preview_dimensions(w, h);
+                                        let rgba = super::codec::scale_mapped_bgra(pixels, pitch, size, (w, h));
+                                        (w, h, rgba)
+                                    });
+                                    if let Some((w, h, rgba)) = picture {
+                                        preview.put((me, StreamKind::Screen), w, h, rgba, 0);
+                                        ctx.request_repaint();
+                                        last_preview = Instant::now();
+                                        preview_frames += 1;
+                                    }
+                                }
+                                if last_preview_copy.elapsed() >= PREVIEW_GAP {
+                                    if let Some(frame) = &pending_preview {
+                                        match gpu_preview.enqueue(device, context, frame) {
+                                            Ok(true) => {
+                                                last_preview_copy = Instant::now();
+                                                pending_preview = None;
+                                            }
+                                            Ok(false) => {}
+                                            Err(_) => {
+                                                last_preview_copy = Instant::now();
+                                                pending_preview = None;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let watching = keyframes.screen_viewers.load(Ordering::Relaxed) > 0;
                         let mut requested = keyframes.take(StreamKind::Screen);
                         if requested && last_idr.elapsed() < MIN_KEYFRAME_GAP {
@@ -1133,71 +1193,15 @@ impl ScreenShare {
                                 handled_picture = true;
                                 rc.record(0);
                             }
-                            // Reading a GPU frame back for the local preview is the
-                            // only CPU-side full-picture copy left. While a viewer is
-                            // watching, keep it at 10 Hz so it cannot steal the
-                            // frame budget from the 60 FPS stream.
-                            let preview_gap = if watching && gpu_frame.is_some() {
-                                Duration::from_millis(100)
-                            } else {
-                                PREVIEW_GAP
-                            };
-                            if last_preview.elapsed() >= preview_gap {
-                                let (preview_w, preview_h) = preview_dimensions(w, h);
-                                // egui wants RGBA. Scale and channel-swap in one pass
-                                // instead of copying the whole preview a second time.
-                                #[cfg(windows)]
-                                let (preview_source, source_w, source_h) =
-                                    if let Some(frame) = gpu_frame.as_ref() {
-                                        // Only the local preview pays for a readback,
-                                        // and only at preview cadence.
-                                        let pixels = gpu_device.as_ref().and_then(|(d, c)| {
-                                            super::wgc::read_texture(
-                                                d,
-                                                c,
-                                                &frame.texture,
-                                                frame.width,
-                                                frame.height,
-                                            )
-                                            .ok()
-                                        });
-                                        (
-                                            pixels.unwrap_or_default(),
-                                            frame.width,
-                                            frame.height,
-                                        )
-                                    } else {
-                                        (pic.to_vec(), pic_w, pic_h)
-                                    };
-                                #[cfg(not(windows))]
-                                let (preview_source, source_w, source_h) =
-                                    (pic.to_vec(), pic_w, pic_h);
-                                let preview_rgba = if (source_w, source_h)
-                                    == (preview_w, preview_h)
-                                {
-                                    into_rgba(&preview_source, pixel_format)
+                            if let Some((sw, sh, pixels, format)) = &cpu_picture {
+                                if last_preview.elapsed() >= PREVIEW_GAP {
+                                    publish_preview(pixels, *sw, *sh, *format);
+                                    last_preview = Instant::now();
+                                    preview_frames += 1;
+                                    preview_stale = false;
                                 } else {
-                                    scale_to_rgba(
-                                        &preview_source,
-                                        source_w,
-                                        source_h,
-                                        preview_w,
-                                        preview_h,
-                                        pixel_format,
-                                    )
-                                };
-                                preview.put(
-                                    (me, StreamKind::Screen),
-                                    preview_w,
-                                    preview_h,
-                                    preview_rgba,
-                                    0,
-                                );
-                                ctx.request_repaint();
-                                last_preview = Instant::now();
-                                preview_stale = false;
-                            } else {
-                                preview_stale = true;
+                                    preview_stale = true;
+                                }
                             }
                             let mut s = stats.lock();
                             s.width = w;
@@ -1231,28 +1235,12 @@ impl ScreenShare {
                             if let Some(rc) = rate.as_mut() {
                                 rc.record(0);
                             }
-                            // A preview frame skipped for pacing is shown once things go quiet.
-                            if preview_stale {
+                            // Show the last CPU frame even if no more captures arrive.
+                            if preview_stale && last_preview.elapsed() >= PREVIEW_GAP {
                                 if let Some(Capture::Cpu(sw, sh, src, format)) = &last {
-                                    let (w, h) = settings.dimensions(*sw, *sh);
-                                    let (preview_w, preview_h) = preview_dimensions(w, h);
-                                    let preview_rgba = scale_to_rgba(
-                                        src,
-                                        *sw,
-                                        *sh,
-                                        preview_w,
-                                        preview_h,
-                                        *format,
-                                    );
-                                    preview.put(
-                                        (me, StreamKind::Screen),
-                                        preview_w,
-                                        preview_h,
-                                        preview_rgba,
-                                        0,
-                                    );
-                                    ctx.request_repaint();
+                                    publish_preview(src, *sw, *sh, *format);
                                     last_preview = Instant::now();
+                                    preview_frames += 1;
                                 }
                                 preview_stale = false;
                             }
@@ -1266,6 +1254,7 @@ impl ScreenShare {
                             current.capture_fps = captured.swap(0, Ordering::Relaxed) as f32 / secs;
                             current.capture_events = capture_events.swap(0, Ordering::Relaxed);
                             current.encoded_fps = encoded_frames as f32 / secs;
+                            current.preview_fps = preview_frames as f32 / secs;
                             current.offered_fps = offered_frames as f32 / secs;
                             current.handled_fps = handled_frames as f32 / secs;
                             current.work_ms = work_ms as f32;
@@ -1273,6 +1262,7 @@ impl ScreenShare {
                                 (encode_total_ms / f64::from(handled_frames.max(1))) as f32;
                             drop(current);
                             queued_frames = 0;
+                            preview_frames = 0;
                             encoded_frames = 0;
                             offered_frames = 0;
                             handled_frames = 0;

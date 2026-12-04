@@ -24,16 +24,11 @@ impl LanvoxApp {
             let key = (*owner, *kind);
             self.watching.remove(&key);
             self.unwatched.remove(&key);
-            if self.focused == Some(key) {
-                self.focused = None;
-                self.fullscreen = false;
-            }
-            if self.popout == Some(key) {
-                self.popout = None;
-            }
-            if *owner != me {
-                self.pictures.remove(key);
-                self.textures.remove(&key);
+            if *owner == me {
+                // The local buffer may already hold the restarted camera's first frame.
+                self.close_video_views(key);
+            } else {
+                self.clear_video(key);
             }
         }
         if let ServerMsg::Message(m) = &msg {
@@ -100,6 +95,9 @@ impl LanvoxApp {
         let Some(view) = &mut self.view else { return };
         let notice = view.apply(msg, viewing);
         let mine = view.my_voice().channel;
+        if mine.is_none() {
+            self.leaving_voice = false;
+        }
         if let Some(notice) = notice {
             self.notify(notice);
         }

@@ -104,3 +104,51 @@ fn capture_makes_20ms_frames_at_24khz_from_48khz() {
     );
     assert!(shared.level_db() > -10.0);
 }
+
+#[test]
+fn received_voice_is_boosted_and_limited_with_saved_levels_and_mute() {
+    let mixer = Mixer::new();
+    let mut mixed = Vec::new();
+    mixer.set_output_volume(0.5);
+    mixer.set_user(1, 0.8, false);
+    mixer.push(1, 0, &vec![8192; START_BUFFER]);
+    mixer.pull(&mut mixed, START_BUFFER);
+    let expected = 0.25 * 0.5 * 0.8 * 10.0f32.powf(3.0 / 20.0);
+    assert!(mixed.iter().all(|sample| (sample - expected).abs() < 1e-6));
+
+    mixer.set_user(1, 1.0, true);
+    mixer.push(1, 1, &vec![8192; START_BUFFER]);
+    mixer.push(SELF_TEST_ID, 0, &vec![8192; START_BUFFER]);
+    mixer.pull(&mut mixed, START_BUFFER);
+    assert!(mixed.iter().all(|&sample| sample == 0.125));
+
+    mixer.set_output_volume(1.0);
+    mixer.set_user(1, 1.0, false);
+    mixer.push(1, 2, &vec![i16::MAX; START_BUFFER]);
+    mixer.push(2, 0, &vec![i16::MAX; START_BUFFER]);
+    mixer.pull(&mut mixed, START_BUFFER);
+    assert!(mixed.iter().all(|&sample| (0.7..=1.0).contains(&sample)));
+}
+
+#[test]
+fn stopping_one_screen_clears_only_its_audio_buffer() {
+    let mixer = Mixer::new();
+    let decoder = crate::media::video::Decoder::start(
+        crate::media::video::PictureStore::default(),
+        egui::Context::default(),
+    );
+    let packet = crate::media::voice::MusicEncoder::new()
+        .unwrap()
+        .encode(&[0.0; 1920])
+        .unwrap();
+    for owner in [1, 2] {
+        decoder.watch_screen(owner);
+        decoder.while_watching_screen(owner, || mixer.push_stream(owner, 0, 0, &packet));
+    }
+    assert!(mixer.streams.lock().contains_key(&1));
+    decoder.unwatch_screen(1, &mixer);
+    decoder.while_watching_screen(1, || mixer.push_stream(1, 1, 0, &packet));
+    let streams = mixer.streams.lock();
+    assert!(!streams.contains_key(&1));
+    assert!(streams.contains_key(&2));
+}

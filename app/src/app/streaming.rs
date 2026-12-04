@@ -5,7 +5,7 @@ impl LanvoxApp {
         let me = self.me();
         if self.camera.take().is_some() {
             self.send(ClientMsg::StopStream(StreamKind::Camera));
-            self.pictures.remove((me, StreamKind::Camera));
+            self.clear_video((me, StreamKind::Camera));
             return;
         }
         let Some(client) = &self.client else { return };
@@ -96,17 +96,16 @@ impl LanvoxApp {
         if self.share.take().is_some() {
             self.send(ClientMsg::StopStream(StreamKind::Screen));
             let me = self.me();
-            self.pictures.remove((me, StreamKind::Screen));
-            self.textures.remove(&(me, StreamKind::Screen));
-            if self.focused == Some((me, StreamKind::Screen)) {
-                self.focused = None;
-            }
+            self.clear_video((me, StreamKind::Screen));
         }
     }
 
     /// Start receiving every screen share in the call I am in, without any click. Streams the
     /// user closed on purpose stay closed until the sharer starts a new one.
     pub fn auto_watch_streams(&mut self) {
+        if self.leaving_voice || self.joining_voice() {
+            return;
+        }
         let Some(view) = &self.view else { return };
         let Some(channel) = view.my_voice().channel else {
             return;
@@ -115,13 +114,20 @@ impl LanvoxApp {
         let keys: Vec<StreamKey> = view
             .in_voice(channel)
             .into_iter()
-            .filter(|id| *id != me && view.voice.get(id).is_some_and(|v| v.streaming))
+            .filter(|id| *id != me && view.stream(*id, StreamKind::Screen).is_some())
             .map(|id| (id, StreamKind::Screen))
             .filter(|key| !self.watching.contains(key) && !self.unwatched.contains(key))
             .collect();
         for key in keys {
-            self.watching.insert(key);
-            self.send(ClientMsg::Watch {
+            self.subscribe_screen(key);
+        }
+    }
+
+    fn subscribe_screen(&mut self, key: StreamKey) {
+        let Some(client) = &self.client else { return };
+        if self.watching.insert(key) {
+            self.decoder.watch_screen(key.0);
+            client.send(ClientMsg::Watch {
                 owner: key.0,
                 kind: key.1,
             });
@@ -129,35 +135,54 @@ impl LanvoxApp {
     }
 
     pub fn watch(&mut self, key: StreamKey) {
-        let me = self.me();
-        self.unwatched.remove(&key);
-        if key.0 != me && key.1 == StreamKind::Screen && self.watching.insert(key) {
-            self.send(ClientMsg::Watch {
-                owner: key.0,
-                kind: key.1,
-            });
+        if self.leaving_voice || self.joining_voice() {
+            return;
+        }
+        if key.0 != self.me() && key.1 == StreamKind::Screen {
+            self.unwatched.remove(&key);
+            self.subscribe_screen(key);
+        }
+        self.focus_video(key);
+    }
+
+    pub(crate) fn focus_video(&mut self, key: StreamKey) {
+        if self.popout == Some(key) {
+            self.popout = None;
         }
         self.focused = Some(key);
     }
 
     pub fn stop_watching(&mut self, key: StreamKey) {
-        if key.1 == StreamKind::Screen {
-            self.unwatched.insert(key);
+        if key.0 == self.me() || key.1 != StreamKind::Screen {
+            return;
         }
+        self.unwatched.insert(key);
+        self.unsubscribe_screen(key);
+    }
+
+    pub(super) fn unsubscribe_screen(&mut self, key: StreamKey) {
+        self.decoder.unwatch_screen(key.0, &self.mixer);
         if self.watching.remove(&key) {
-            if key.1 == StreamKind::Screen {
-                self.mixer.stop_stream(key.0);
-            }
             self.send(ClientMsg::Unwatch {
                 owner: key.0,
                 kind: key.1,
             });
-            self.pictures.remove(key);
-            self.textures.remove(&key);
         }
+        self.clear_video(key);
+    }
+
+    pub(super) fn clear_video(&mut self, key: StreamKey) {
+        self.pictures.remove(key);
+        self.textures.remove(&key);
+        if key.1 == StreamKind::Screen {
+            self.cursor_textures.remove(&key.0);
+        }
+        self.close_video_views(key);
+    }
+
+    pub(super) fn close_video_views(&mut self, key: StreamKey) {
         if self.focused == Some(key) {
             self.focused = None;
-            self.fullscreen = false;
         }
         if self.popout == Some(key) {
             self.popout = None;

@@ -6,6 +6,7 @@
 //! compositor's own copy of a window or a screen, survives mode switches and is
 //! what other streaming apps use for games.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -110,44 +111,99 @@ pub fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
     ))
 }
 
-/// CPU pixels for the local preview. Called only at preview cadence, not once
-/// per streamed frame.
-pub fn read_texture(
-    device: &ID3D11Device,
-    context: &ID3D11DeviceContext,
-    texture: &ID3D11Texture2D,
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>, String> {
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    unsafe { texture.GetDesc(&mut desc) };
-    let mut sd = desc;
-    sd.Usage = D3D11_USAGE_STAGING;
-    sd.BindFlags = 0;
-    sd.MiscFlags = 0;
-    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-    sd.MipLevels = 1;
-    sd.ArraySize = 1;
-    let mut staging = None;
-    unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)) }
-        .map_err(|e| err("preview staging texture", e))?;
-    let staging = staging.ok_or("no preview staging texture")?;
-    let row = width as usize * 4;
-    let mut bgra = vec![0u8; row * height as usize];
-    unsafe {
-        context.CopyResource(&staging, texture);
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        context
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .map_err(|e| err("preview map", e))?;
-        let pitch = mapped.RowPitch as usize;
-        let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize);
-        for y in 0..height as usize {
-            bgra[y * row..(y + 1) * row].copy_from_slice(&src[y * pitch..y * pitch + row]);
+/// Preview readback has its own bounded staging textures. A busy Map leaves
+/// the copy queued so the final frame can also be shown on a static desktop.
+#[derive(Default)]
+pub struct PreviewReadback {
+    slots: [Option<ID3D11Texture2D>; 2],
+    size: (u32, u32),
+    pending: VecDeque<usize>,
+}
+
+impl PreviewReadback {
+    pub fn enqueue(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        frame: &GpuFrame,
+    ) -> Result<bool, String> {
+        let size = (frame.width, frame.height);
+        if self.size != size {
+            *self = Self {
+                size,
+                ..Self::default()
+            };
         }
-        context.Unmap(&staging, 0);
+        let Some(index) = (0..self.slots.len()).find(|index| !self.pending.contains(index)) else {
+            return Ok(false);
+        };
+        let slot = &mut self.slots[index];
+        if slot.is_none() {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            unsafe { frame.texture.GetDesc(&mut desc) };
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            unsafe { device.CreateTexture2D(&desc, None, Some(slot)) }
+                .map_err(|e| err("preview staging texture", e))?;
+        }
+        let staging = slot.as_ref().ok_or("no preview staging texture")?;
+        unsafe {
+            context.CopyResource(staging, &frame.texture);
+            // Submit the copy even if the static source triggers no further GPU work.
+            context.Flush();
+        }
+        self.pending.push_back(index);
+        Ok(true)
     }
-    Ok(bgra)
+
+    pub fn poll<T>(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        read: impl FnOnce(&[u8], usize, (u32, u32)) -> T,
+    ) -> Option<T> {
+        let index = *self.pending.front()?;
+        let slot = self.slots[index].as_ref()?;
+        match map_staging_bgra(context, slot, self.size, read) {
+            Ok(None) => None,
+            Ok(Some(pixels)) => {
+                self.pending.pop_front();
+                Some(pixels)
+            }
+            Err(_) => {
+                self.pending.pop_front();
+                None
+            }
+        }
+    }
+}
+
+fn map_staging_bgra<T>(
+    context: &ID3D11DeviceContext,
+    staging: &ID3D11Texture2D,
+    size: (u32, u32),
+    read: impl FnOnce(&[u8], usize, (u32, u32)) -> T,
+) -> Result<Option<T>, String> {
+    unsafe {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        match context.Map(
+            staging,
+            0,
+            D3D11_MAP_READ,
+            D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+            Some(&mut mapped),
+        ) {
+            Ok(()) => {}
+            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(None),
+            Err(e) => return Err(err("map frame", e)),
+        }
+        let pitch = mapped.RowPitch as usize;
+        let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * size.1 as usize);
+        let result = read(src, pitch, size);
+        context.Unmap(staging, 0);
+        Ok(Some(result))
+    }
 }
 
 impl WgcCapture {
@@ -386,32 +442,18 @@ impl WgcCapture {
     ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         let staging = self.staging[index].clone().ok_or("no staging texture")?;
 
-        unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            match self.context.Map(
-                &staging,
-                0,
-                D3D11_MAP_READ,
-                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
-                Some(&mut mapped),
-            ) {
-                Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                    self.map_busy = self.map_busy.saturating_add(1);
-                    return Ok(None);
-                }
-                Err(e) => return Err(err("map frame", e)),
-            }
-            let pitch = mapped.RowPitch as usize;
-            let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * ph as usize);
+        let pixels = map_staging_bgra(&self.context, &staging, (pw, ph), |src, pitch, _| {
             let row = pw as usize * 4;
             let mut bgra = vec![0u8; row * ph as usize];
-            for y in 0..ph as usize {
-                bgra[y * row..(y + 1) * row].copy_from_slice(&src[y * pitch..y * pitch + row]);
+            for (source, target) in src.chunks_exact(pitch).zip(bgra.chunks_exact_mut(row)) {
+                target.copy_from_slice(&source[..row]);
             }
-            self.context.Unmap(&staging, 0);
-            Ok(Some((pw, ph, bgra)))
+            bgra
+        })?;
+        if pixels.is_none() {
+            self.map_busy = self.map_busy.saturating_add(1);
         }
+        Ok(pixels.map(|pixels| (pw, ph, pixels)))
     }
 
     /// The copy queued by the last frame, when no newer frame came to push it out

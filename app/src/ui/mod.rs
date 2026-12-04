@@ -183,6 +183,7 @@ pub fn root(app: &mut LanvoxApp, ui: &mut egui::Ui) {
             return;
         }
         app.fullscreen = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
     }
 
     Panel::left("rail")

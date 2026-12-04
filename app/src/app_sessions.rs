@@ -75,6 +75,8 @@ impl LanvoxApp {
         self.preserve_voice_note();
         self.save_drafts();
         self.leave_voice();
+        self.leaving_voice = false;
+        self.unwatched.clear();
         let Some(mut view) = self.view.take() else {
             return;
         };

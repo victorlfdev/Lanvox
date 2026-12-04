@@ -75,7 +75,7 @@ pub fn scale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     if sw == dw && sh == dh {
         return src.to_vec();
     }
-    scale_channels(src, sw, sh, dw, dh, (0, 1, 2), false)
+    scale_channels(src, sw as usize * 4, (sw, sh), (dw, dh), (0, 1, 2), false)
 }
 
 /// Bilinear scale straight into RGBA. The UI only consumes RGBA, so folding the
@@ -98,21 +98,30 @@ pub fn scale_to_rgba(
     };
     scale_channels(
         src,
-        sw,
-        sh,
-        dw,
-        dh,
+        sw as usize * 4,
+        (sw, sh),
+        (dw, dh),
         (red, green, blue),
         format == PixelFormat::Bgra,
     )
 }
 
+/// Scale directly from a mapped D3D11 texture, whose rows can include padding.
+#[cfg(all(feature = "gui", windows))]
+pub(super) fn scale_mapped_bgra(
+    src: &[u8],
+    pitch: usize,
+    size: (u32, u32),
+    preview: (u32, u32),
+) -> Vec<u8> {
+    scale_channels(src, pitch, size, preview, (2, 1, 0), true)
+}
+
 fn scale_channels(
     src: &[u8],
-    sw: u32,
-    sh: u32,
-    dw: u32,
-    dh: u32,
+    pitch: usize,
+    (sw, sh): (u32, u32),
+    (dw, dh): (u32, u32),
     channels: (usize, usize, usize),
     opaque: bool,
 ) -> Vec<u8> {
@@ -135,8 +144,8 @@ fn scale_channels(
             let y0 = (fy as u32).min(sh - 1);
             let y1 = (y0 + 1).min(sh - 1);
             let ty = fy - y0 as f32;
-            let r0 = &src[(y0 * sw * 4) as usize..((y0 + 1) * sw * 4) as usize];
-            let r1 = &src[(y1 * sw * 4) as usize..((y1 + 1) * sw * 4) as usize];
+            let r0 = &src[y0 as usize * pitch..][..sw as usize * 4];
+            let r1 = &src[y1 as usize * pitch..][..sw as usize * 4];
             for (x, &(a, b, tx)) in xs.iter().enumerate() {
                 for (dst, &c) in [channels.0, channels.1, channels.2].iter().enumerate() {
                     let top = r0[a + c] as f32 * (1.0 - tx) + r0[b + c] as f32 * tx;
@@ -308,6 +317,25 @@ impl RateControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "gui", windows))]
+    #[test]
+    fn mapped_bgra_scaling_ignores_row_padding() {
+        let tight = [
+            0, 10, 20, 255, 30, 40, 50, 255, 60, 70, 80, 255, 90, 100, 110, 255,
+        ];
+        let mut padded = Vec::new();
+        for row in tight.as_chunks::<8>().0 {
+            padded.extend_from_slice(row);
+            padded.extend_from_slice(&[255; 8]);
+        }
+        for size in [(1, 1), (2, 2), (4, 4)] {
+            assert_eq!(
+                scale_mapped_bgra(&padded, 16, (2, 2), size),
+                scale_to_rgba(&tight, 2, 2, size.0, size.1, PixelFormat::Bgra),
+            );
+        }
+    }
 
     #[test]
     fn fits_1080p_into_720p_budget() {

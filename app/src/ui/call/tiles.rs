@@ -106,22 +106,12 @@ pub(super) fn tiles(app: &mut LanvoxApp, ui: &mut egui::Ui, channel: ChannelId, 
                     + ((content_width - (n as f32 * w + (n.saturating_sub(1)) as f32 * gap)) / 2.0)
                         .max(0.0);
                 let top = ui.min_rect().top();
-                let mut actions = Vec::new();
                 for (i, item) in items.iter().enumerate() {
                     let rect =
                         Rect::from_min_size(pos2(left + i as f32 * (w + gap), top), vec2(w, h));
                     match item {
                         TileKind::Person(id) => person_tile(app, ui, &ctx, rect, *id),
-                        TileKind::Stream(id) => {
-                            if let Some(action) = stream_tile(app, ui, &ctx, rect, *id) {
-                                actions.push(action);
-                            }
-                        }
-                    }
-                }
-                for (key, watch) in actions {
-                    if watch {
-                        app.watch(key);
+                        TileKind::Stream(id) => stream_tile(app, ui, &ctx, rect, *id),
                     }
                 }
             });
@@ -155,7 +145,6 @@ pub(super) fn tiles(app: &mut LanvoxApp, ui: &mut egui::Ui, channel: ChannelId, 
         area.center().y - total.y / 2.0,
     );
 
-    let mut actions: Vec<(StreamKey, bool)> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let (c, r) = (i % cols, i / cols);
         let rect = Rect::from_min_size(
@@ -164,16 +153,7 @@ pub(super) fn tiles(app: &mut LanvoxApp, ui: &mut egui::Ui, channel: ChannelId, 
         );
         match item {
             TileKind::Person(id) => person_tile(app, ui, &ctx, rect, *id),
-            TileKind::Stream(id) => {
-                if let Some(a) = stream_tile(app, ui, &ctx, rect, *id) {
-                    actions.push(a);
-                }
-            }
-        }
-    }
-    for (key, watch) in actions {
-        if watch {
-            app.watch(key);
+            TileKind::Stream(id) => stream_tile(app, ui, &ctx, rect, *id),
         }
     }
 }
@@ -194,13 +174,19 @@ pub(super) fn person_tile(
     let speaking = view.speaking.contains(&id)
         || (id == me && app.audio_shared.speaking.load(Ordering::Relaxed));
     let resp = ui.interact(rect, ui.scope_id().with(("tile", id)), Sense::click());
+    let key = (id, StreamKind::Camera);
+    let selected = app.focused == Some(key);
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            ui.is_enabled(),
-            format!("{}{}", name, if speaking { " falando" } else { "" }),
-        )
+        let label = if state.camera {
+            format!("Destacar câmera de {name}")
+        } else {
+            format!("{}{}", name, if speaking { " falando" } else { "" })
+        };
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
+    if state.camera && resp.clicked() {
+        app.focus_video(key);
+    }
     if resp.gained_focus() {
         resp.scroll_to_me(Some(Align::Center));
     }
@@ -213,7 +199,7 @@ pub(super) fn person_tile(
             .lerp_to_gamma(theme::color(theme::TILE_BG), 0.35),
     );
     let tex = if state.camera {
-        app.texture_for(ctx, (id, StreamKind::Camera))
+        app.texture_for(ctx, key)
     } else {
         None
     };
@@ -274,9 +260,17 @@ pub(super) fn person_tile(
             egui::StrokeKind::Inside,
         );
     }
+    if selected || (state.camera && resp.hovered()) {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            8.0,
+            Stroke::new(2.0, theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
     if resp.has_focus() {
         painter.rect_stroke(
-            rect.shrink(2.0),
+            rect.shrink(3.0),
             8.0,
             Stroke::new(2.0, Color32::WHITE),
             egui::StrokeKind::Inside,
@@ -384,14 +378,14 @@ pub fn person_audio_controls(app: &mut LanvoxApp, ui: &mut egui::Ui, id: UserId,
     }
 }
 
-/// A tile for someone's screen share. Returns a watch request when clicked.
+/// A tile for someone's screen share, with viewing and focus controls.
 pub(super) fn stream_tile(
     app: &mut LanvoxApp,
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     rect: Rect,
     owner: UserId,
-) -> Option<(StreamKey, bool)> {
+) {
     let me = app.me();
     let key = (owner, StreamKind::Screen);
     let name = app
@@ -404,11 +398,15 @@ pub(super) fn stream_tile(
         ui.scope_id().with(("stream-tile", owner)),
         Sense::click(),
     );
+    let showing = owner == me || app.watching.contains(&key);
+    let selected = app.focused == Some(key);
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
+        let action = if showing { "Destacar" } else { "Assistir" };
+        egui::WidgetInfo::selected(
             egui::Role::Button,
             ui.is_enabled(),
-            format!("Assistir transmissão de {name}"),
+            selected,
+            format!("{action} transmissão de {name}"),
         )
     });
     if resp.gained_focus() {
@@ -416,11 +414,7 @@ pub(super) fn stream_tile(
     }
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 8.0, theme::color(theme::TILE_BG));
-    let showing = owner == me || app.watching.contains(&key);
-    let mut tex = None;
-    if showing {
-        tex = app.texture_for(ctx, key);
-    }
+    let tex = showing.then(|| app.texture_for(ctx, key)).flatten();
     if let Some((tex, size)) = tex {
         let fit = contain(rect, size);
         painter.image(
@@ -430,6 +424,14 @@ pub(super) fn stream_tile(
             Color32::WHITE,
         );
         app.paint_cursor(ctx, &painter, fit, owner);
+    } else if showing {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            crate::media::openh264_runtime::waiting_text(),
+            FontId::proportional(14.0),
+            theme::TEXT_MUTED,
+        );
     } else {
         painter.text(
             rect.center() - vec2(0.0, 12.0),
@@ -438,7 +440,12 @@ pub(super) fn stream_tile(
             FontId::proportional(15.0),
             theme::TEXT_BRIGHT,
         );
-        let btn = Rect::from_center_size(rect.center() + vec2(0.0, 18.0), vec2(124.0, 30.0));
+        let (label, width) = if rect.width() >= 144.0 {
+            ("Assistir transmissão", 124.0)
+        } else {
+            ("Assistir", rect.width().min(80.0))
+        };
+        let btn = Rect::from_center_size(rect.center() + vec2(0.0, 18.0), vec2(width, 30.0));
         let hover = resp.hovered();
         painter.rect_filled(
             btn,
@@ -452,7 +459,7 @@ pub(super) fn stream_tile(
         painter.text(
             btn.center(),
             Align2::CENTER_CENTER,
-            "Assistir transmissão",
+            label,
             FontId::proportional(13.0),
             Color32::WHITE,
         );
@@ -466,7 +473,7 @@ pub(super) fn stream_tile(
         FontId::proportional(11.0),
         Color32::WHITE,
     );
-    if resp.hovered() || resp.has_focus() {
+    if selected || resp.hovered() || resp.has_focus() {
         painter.rect_stroke(
             rect.shrink(1.0),
             8.0,
@@ -474,7 +481,52 @@ pub(super) fn stream_tile(
             egui::StrokeKind::Inside,
         );
     }
-    if owner != me {
+    if owner != me && showing {
+        const STOP: &str = "Parar de assistir";
+        let width = if rect.width() >= 190.0 { 120.0 } else { 28.0 };
+        let button = Rect::from_min_size(
+            rect.right_top() + vec2(-width - 8.0, 8.0),
+            vec2(width, 26.0),
+        );
+        let stop = ui
+            .interact(button, resp.id.with("stop"), Sense::click())
+            .on_hover_text(STOP);
+        stop.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), STOP));
+        if stop.gained_focus() {
+            stop.scroll_to_me(Some(Align::Center));
+        }
+        painter.rect_filled(
+            button,
+            4.0,
+            Color32::from_black_alpha(if stop.hovered() || stop.has_focus() {
+                220
+            } else {
+                175
+            }),
+        );
+        if stop.has_focus() {
+            painter.rect_stroke(
+                button,
+                4.0,
+                Stroke::new(1.5, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if width > 28.0 {
+            painter.text(
+                button.center(),
+                Align2::CENTER_CENTER,
+                STOP,
+                FontId::proportional(12.5),
+                Color32::WHITE,
+            );
+        } else {
+            icons::paint(&painter, button.shrink(6.0), Icon::Close, Color32::WHITE);
+        }
+        if stop.clicked() {
+            app.stop_watching(key);
+            return;
+        }
         app.stream_audio(owner, &name);
         let resp = resp
             .clone()
@@ -482,9 +534,8 @@ pub(super) fn stream_tile(
         stream_audio_menu(app, &resp, owner, &name);
     }
     if resp.clicked() {
-        return Some((key, true));
+        app.watch(key);
     }
-    None
 }
 
 /// Fit `size` inside `rect`, keeping the aspect ratio.
@@ -502,6 +553,63 @@ pub(super) fn cover(rect: Rect, size: egui::Vec2) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_camera_screen_stop_and_resume_from_call_tiles() {
+        let (mut app, ctx) = crate::app::ui_regressions::fixture();
+        app.view.as_mut().unwrap().voice.get_mut(&2).unwrap().camera = true;
+        let camera = (2, StreamKind::Camera);
+        let screen = (3, StreamKind::Screen);
+        app.watching.insert(screen);
+
+        let camera_rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 180.0));
+        let screen_rect = camera_rect.translate(vec2(330.0, 0.0));
+        let render = |app: &mut LanvoxApp, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(670.0, 220.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    person_tile(app, ui, &ctx, camera_rect, camera.0);
+                    stream_tile(app, ui, &ctx, screen_rect, screen.0);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let click = |app: &mut LanvoxApp, pos| {
+            render(app, Vec::new());
+            for pressed in [true, false] {
+                render(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(&mut app, camera_rect.center());
+        assert_eq!(app.focused, Some(camera));
+        click(&mut app, screen_rect.center());
+        assert_eq!(app.focused, Some(screen));
+        app.popout = Some(screen);
+        click(&mut app, screen_rect.right_top() + vec2(-60.0, 20.0));
+        assert_eq!(app.focused, None);
+        assert_eq!(app.popout, None);
+        assert!(app.unwatched.contains(&screen));
+        assert!(!app.watching.contains(&screen));
+
+        click(&mut app, screen_rect.center());
+        assert!(!app.unwatched.contains(&screen));
+        assert_eq!(app.focused, Some(screen));
+    }
 
     #[test]
     fn participant_avatar_tracks_profile_changes_even_while_waiting_for_camera() {

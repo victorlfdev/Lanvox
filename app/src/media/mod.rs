@@ -31,5 +31,5 @@ pub mod vulkan_h264;
 #[cfg(all(feature = "gui", windows))]
 pub mod wgc;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, feature = "gui", windows))]
 mod bench;

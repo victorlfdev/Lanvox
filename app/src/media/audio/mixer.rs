@@ -1,5 +1,7 @@
 use super::*;
 
+const RECEIVED_VOICE_GAIN: f32 = 1.412_537_6; // +3 dB
+
 impl Mixer {
     pub fn new() -> Self {
         let m = Self::default();
@@ -164,7 +166,16 @@ impl Mixer {
                 }
             }
             let (vol, muted) = settings.get(id).copied().unwrap_or((1.0, false));
-            let gain = if muted { 0.0 } else { vol * master };
+            let voice_gain = if *id == SELF_TEST_ID {
+                1.0
+            } else {
+                RECEIVED_VOICE_GAIN
+            };
+            let gain = if muted {
+                0.0
+            } else {
+                vol * master * voice_gain
+            };
             for o in out.iter_mut() {
                 match p.queue.pop_front() {
                     Some(s) => *o += s * gain,

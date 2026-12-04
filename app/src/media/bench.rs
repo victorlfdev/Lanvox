@@ -269,12 +269,15 @@ fn benchmark_1080p60_screen_share_e2e() {
     keyframes.screen_viewers.store(1, Ordering::Relaxed);
     let (user_before, kernel_before) = cpu_seconds();
     let started = Instant::now();
+    let previews = PictureStore::default();
+    let mut previous_preview = 0;
+    let mut previous_sample = started;
     let share = ScreenShare::start(
         &source,
         settings,
         sender,
         keyframes,
-        PictureStore::default(),
+        previews.clone(),
         1,
         egui::Context::default(),
     );
@@ -297,6 +300,16 @@ fn benchmark_1080p60_screen_share_e2e() {
             thread::sleep(wait);
         }
         let s = share.stats.lock().clone();
+        let version = previews.with(|pictures| {
+            pictures
+                .get(&(1, crate::model::StreamKind::Screen))
+                .map_or(0, |picture| picture.version)
+        });
+        let now = Instant::now();
+        let preview_fps = version.saturating_sub(previous_preview) as f64
+            / now.duration_since(previous_sample).as_secs_f64();
+        previous_preview = version;
+        previous_sample = now;
         samples.push((
             second,
             s.width,
@@ -312,6 +325,7 @@ fn benchmark_1080p60_screen_share_e2e() {
             s.encode_avg_ms,
             s.work_ms,
             s.kbps,
+            preview_fps,
         ));
     }
     let wall = started.elapsed();
@@ -336,10 +350,11 @@ fn benchmark_1080p60_screen_share_e2e() {
         encode_avg,
         work,
         kbps,
+        preview,
     ) in &samples
     {
         eprintln!(
-            "s{second}: {w}x{h} out {fps:.1} fps | capture {cap:.1} fps ({events} events) | offered {offered:.1} handled {handled:.1} encoded {enc:.1} | encode {encode_ms:.2}/{encode_avg:.2} ms, work {work:.2} ms | {kbps:.0} kbit/s | {codec}"
+            "s{second}: {w}x{h} out {fps:.1} fps | preview {preview:.1} fps | capture {cap:.1} fps ({events} events) | offered {offered:.1} handled {handled:.1} encoded {enc:.1} | encode {encode_ms:.2}/{encode_avg:.2} ms, work {work:.2} ms | {kbps:.0} kbit/s | {codec}"
         );
     }
     eprintln!(

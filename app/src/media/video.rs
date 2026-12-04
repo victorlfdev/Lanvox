@@ -1,7 +1,7 @@
 //! Validates and reconstructs stream pictures, recovering after missing deltas.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -141,12 +141,23 @@ impl PictureStore {
     }
 
     pub fn put(&self, key: StreamKey, width: u32, height: u32, rgba: Vec<u8>, bytes: usize) {
+        self.put_if_active(key, (width, height), rgba, bytes, || true);
+    }
+
+    fn put_if_active(
+        &self,
+        key: StreamKey,
+        (width, height): (u32, u32),
+        rgba: Vec<u8>,
+        bytes: usize,
+        active: impl FnOnce() -> bool,
+    ) -> bool {
         if picture_bytes(width, height) != Some(rgba.len()) {
-            return;
+            return false;
         }
         let mut map = self.inner.lock();
-        if !fits_store(&map, key, rgba.len()) {
-            return;
+        if !active() || !fits_store(&map, key, rgba.len()) {
+            return false;
         }
         let p = map
             .entry(key)
@@ -156,6 +167,7 @@ impl PictureStore {
         p.rgba = rgba;
         p.version += 1;
         p.count(bytes);
+        true
     }
 
     #[cfg(test)]
@@ -163,8 +175,9 @@ impl PictureStore {
         self.apply_if_active(key, frame, || true)
     }
 
-    fn invalidate(&self, key: StreamKey) {
-        if let Some(p) = self.inner.lock().get_mut(&key) {
+    fn invalidate_if_active(&self, key: StreamKey, active: impl Fn() -> bool) {
+        let mut map = self.inner.lock();
+        if let Some(p) = map.get_mut(&key).filter(|_| active()) {
             p.last_seq = None;
         }
     }
@@ -179,7 +192,7 @@ impl PictureStore {
             return true;
         }
         if !frame.validate() {
-            self.invalidate(key);
+            self.invalidate_if_active(key, &active);
             return false;
         }
         // Decode every tile successfully before changing the visible picture.
@@ -189,7 +202,7 @@ impl PictureStore {
             .map(|t| decode_jpeg(&t.jpeg, u32::from(t.w), u32::from(t.h)))
             .collect();
         let Some(decoded) = decoded else {
-            self.invalidate(key);
+            self.invalidate_if_active(key, &active);
             return false;
         };
         let mut map = self.inner.lock();
@@ -249,6 +262,7 @@ fn fits_store(map: &HashMap<StreamKey, Picture>, key: StreamKey, bytes: usize) -
 
 #[derive(Clone)]
 pub struct Decoder {
+    screens: Arc<Mutex<HashMap<UserId, Arc<AtomicBool>>>>,
     store: PictureStore,
     ctx: egui::Context,
     tx: Sender<DecodeJob>,
@@ -256,11 +270,24 @@ pub struct Decoder {
     generation: Arc<AtomicU64>,
 }
 
+struct TemporalStream {
+    decoder: super::temporal::TemporalDecoder,
+    budget: usize,
+    subscription: Option<Arc<AtomicBool>>,
+}
+
 struct DecodeJob {
     key: StreamKey,
     frame: DecodeFrame,
     sender: ClientSender,
     queued: Instant,
+    subscription: Option<Arc<AtomicBool>>,
+}
+
+fn subscribed(subscription: &Option<Arc<AtomicBool>>) -> bool {
+    subscription
+        .as_ref()
+        .is_none_or(|active| active.load(Ordering::Acquire))
 }
 
 enum DecodeFrame {
@@ -301,8 +328,7 @@ impl Decoder {
         std::thread::Builder::new()
             .name("video-decoder".into())
             .spawn(move || {
-                let mut temporal =
-                    HashMap::<StreamKey, (super::temporal::TemporalDecoder, usize)>::new();
+                let mut temporal = HashMap::<StreamKey, TemporalStream>::new();
                 let mut current_generation = 0;
                 let mut feedback_sent = HashMap::<StreamKey, Instant>::new();
                 loop {
@@ -313,6 +339,7 @@ impl Decoder {
                         requests.lock().clear();
                         current_generation = latest;
                     }
+                    temporal.retain(|_, entry| subscribed(&entry.subscription));
                     let job = match rx.recv_timeout(Duration::from_millis(100)) {
                         Ok(job) => job,
                         Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
@@ -328,6 +355,17 @@ impl Decoder {
                         temporal.remove(&job.key);
                         continue;
                     }
+                    let active = || subscribed(&job.subscription) && !job.sender.is_closed();
+                    if !active() {
+                        continue;
+                    }
+                    if temporal
+                        .get(&job.key)
+                        .is_some_and(|stream| !subscribed(&stream.subscription))
+                    {
+                        temporal.remove(&job.key);
+                        feedback_sent.remove(&job.key);
+                    }
                     if job.queued.elapsed() > Duration::from_millis(600) {
                         request_recovery(&requests, job.key, &job.sender);
                         continue;
@@ -339,7 +377,7 @@ impl Decoder {
                     match job.frame {
                         DecodeFrame::Tiles(frame) => {
                             temporal.remove(&job.key);
-                            if !store.apply_if_active(job.key, &frame, || !job.sender.is_closed()) {
+                            if !store.apply_if_active(job.key, &frame, active) {
                                 request_recovery(&requests, job.key, &job.sender);
                             } else {
                                 decoded = true;
@@ -356,7 +394,7 @@ impl Decoder {
                             let other_budget = temporal
                                 .iter()
                                 .filter(|(key, _)| **key != job.key)
-                                .map(|(_, entry)| entry.1)
+                                .map(|(_, stream)| stream.budget)
                                 .sum::<usize>();
                             if other_budget.saturating_add(budget) > MAX_STORE_BYTES {
                                 request_recovery(&requests, job.key, &job.sender);
@@ -370,32 +408,42 @@ impl Decoder {
                                 if temporal.len() >= 8
                                     || temporal
                                         .values()
-                                        .map(|entry| entry.1)
+                                        .map(|stream| stream.budget)
                                         .sum::<usize>()
                                         .saturating_add(budget)
                                         > MAX_STORE_BYTES
                                 {
                                     continue;
                                 }
+                                if !frame.keyframe {
+                                    request_recovery(&requests, job.key, &job.sender);
+                                    continue;
+                                }
                                 let Ok(decoder) = super::temporal::TemporalDecoder::new() else {
                                     continue;
                                 };
-                                temporal.insert(job.key, (decoder, budget));
+                                temporal.insert(
+                                    job.key,
+                                    TemporalStream {
+                                        decoder,
+                                        budget,
+                                        subscription: job.subscription.clone(),
+                                    },
+                                );
                             }
-                            if let Some((decoder, stored_budget)) = temporal.get_mut(&job.key) {
-                                *stored_budget = budget;
-                                decoder_name = decoder.backend();
-                                match decoder.decode(&frame) {
-                                    Ok(Some(pixels)) if !job.sender.is_closed() => {
-                                        decoded = true;
-                                        store.put(
+                            if let Some(stream) = temporal.get_mut(&job.key) {
+                                stream.budget = budget;
+                                decoder_name = stream.decoder.backend();
+                                match stream.decoder.decode(&frame) {
+                                    Ok(Some(pixels)) => {
+                                        decoded = store.put_if_active(
                                             job.key,
-                                            frame.width,
-                                            frame.height,
+                                            (frame.width, frame.height),
                                             pixels,
                                             frame.data.len(),
+                                            active,
                                         );
-                                        if frame.keyframe {
+                                        if decoded && frame.keyframe {
                                             requests.lock().remove(&job.key);
                                         }
                                     }
@@ -407,6 +455,9 @@ impl Decoder {
                             }
                         }
                         DecodeFrame::Forget => {}
+                    }
+                    if !active() {
+                        continue;
                     }
                     if decoded {
                         store.record_decode_timing(
@@ -433,6 +484,7 @@ impl Decoder {
             })
             .expect("spawn decoder");
         Decoder {
+            screens: Arc::default(),
             store: cursor_store,
             ctx: cursor_ctx,
             tx,
@@ -441,23 +493,41 @@ impl Decoder {
         }
     }
 
-    /// A pointer update goes straight to the store: it is tiny and not part of the
-    /// video stream, so it never waits behind picture decoding.
+    pub fn watch_screen(&self, owner: UserId) {
+        self.screens
+            .lock()
+            .entry(owner)
+            .or_insert_with(|| Arc::new(AtomicBool::new(true)));
+    }
+
+    pub fn unwatch_screen(&self, owner: UserId, mixer: &super::audio::Mixer) {
+        let mut screens = self.screens.lock();
+        if let Some(active) = screens.remove(&owner) {
+            active.store(false, Ordering::Release);
+        }
+        let key = (owner, StreamKind::Screen);
+        self.store.remove(key);
+        self.recovery.lock().remove(&key);
+        mixer.stop_stream(owner);
+    }
+
+    /// Keep audio and cursor writes ordered with the cleanup on unsubscribe.
+    pub fn while_watching_screen(&self, owner: UserId, receive: impl FnOnce()) {
+        let screens = self.screens.lock();
+        if screens.contains_key(&owner) {
+            receive();
+        }
+    }
+
     pub fn submit_cursor(&self, owner: UserId, state: CursorState) {
-        self.store.put_cursor(owner, state);
-        self.ctx.request_repaint();
+        self.while_watching_screen(owner, || {
+            self.store.put_cursor(owner, state);
+            self.ctx.request_repaint();
+        });
     }
 
     pub fn submit(&self, owner: UserId, kind: StreamKind, frame: VideoFrame, sender: ClientSender) {
-        if let Err(error) = self.tx.try_send(DecodeJob {
-            key: (owner, kind),
-            frame: DecodeFrame::Tiles(frame),
-            sender,
-            queued: Instant::now(),
-        }) {
-            let job = error.into_inner();
-            request_recovery(&self.recovery, job.key, &job.sender);
-        }
+        self.enqueue((owner, kind), DecodeFrame::Tiles(frame), sender);
     }
 
     pub fn submit_encoded(
@@ -467,14 +537,32 @@ impl Decoder {
         frame: EncodedVideoFrame,
         sender: ClientSender,
     ) {
+        self.enqueue((owner, kind), DecodeFrame::H264(frame), sender);
+    }
+
+    fn enqueue(&self, key: StreamKey, frame: DecodeFrame, sender: ClientSender) {
+        if sender.is_closed() {
+            return;
+        }
+        let subscription = if key.1 == StreamKind::Screen {
+            let Some(active) = self.screens.lock().get(&key.0).cloned() else {
+                return;
+            };
+            Some(active)
+        } else {
+            None
+        };
         if let Err(error) = self.tx.try_send(DecodeJob {
-            key: (owner, kind),
-            frame: DecodeFrame::H264(frame),
+            key,
+            frame,
             sender,
             queued: Instant::now(),
+            subscription,
         }) {
             let job = error.into_inner();
-            request_recovery(&self.recovery, job.key, &job.sender);
+            if subscribed(&job.subscription) {
+                request_recovery(&self.recovery, job.key, &job.sender);
+            }
         }
     }
 
@@ -486,14 +574,18 @@ impl Decoder {
                 frame: DecodeFrame::Forget,
                 sender,
                 queued: Instant::now(),
+                subscription: None,
             })
             .is_err()
         {
-            self.reset();
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn reset(&self) {
+        for (_, active) in self.screens.lock().drain() {
+            active.store(false, Ordering::Release);
+        }
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -602,6 +694,58 @@ mod tests {
     }
 
     #[test]
+    fn stopped_screen_drops_queued_and_late_media_until_resubscribed() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let outbox = Outbox::start(stream);
+        let sender = ClientSender::new(outbox.clone());
+        let store = PictureStore::default();
+        let mixer = super::super::audio::Mixer::new();
+        let (tx, rx) = bounded(4);
+        let decoder = Decoder {
+            screens: Arc::default(),
+            store: store.clone(),
+            ctx: egui::Context::default(),
+            tx,
+            recovery: Arc::default(),
+            generation: Arc::default(),
+        };
+        let owner = 7;
+        let key = (owner, StreamKind::Screen);
+        let frame = TileEncoder::new()
+            .encode(&vec![160; 64 * 64 * 4], 64, 64, 80, true)
+            .unwrap();
+
+        decoder.watch_screen(owner);
+        decoder.submit(owner, key.1, frame.clone(), sender.clone());
+        decoder.submit_cursor(owner, cursor_state(0, Some(arrow())));
+        assert!(store.apply(key, &frame));
+        assert!(store.cursor(owner).is_some());
+        let queued = rx.try_recv().unwrap();
+
+        decoder.unwatch_screen(owner, &mixer);
+        decoder.submit(owner, key.1, frame.clone(), sender.clone());
+        decoder.submit_cursor(owner, cursor_state(1, Some(arrow())));
+        decoder.while_watching_screen(owner, || panic!("late audio was accepted"));
+        assert!(rx.try_recv().is_err());
+        assert!(store.cursor(owner).is_none());
+        assert!(store.with(|pictures| !pictures.contains_key(&key)));
+
+        decoder.watch_screen(owner);
+        assert!(!subscribed(&queued.subscription));
+        let mut accepted_audio = false;
+        decoder.while_watching_screen(owner, || accepted_audio = true);
+        assert!(accepted_audio);
+        decoder.submit(owner, key.1, frame, sender);
+        decoder.submit_cursor(owner, cursor_state(2, Some(arrow())));
+        let resumed = rx.try_recv().unwrap();
+        assert!(subscribed(&resumed.subscription));
+        assert!(store.cursor(owner).is_some());
+        outbox.close();
+    }
+
+    #[test]
     fn a_full_decoder_queue_requests_recovery_immediately() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -611,6 +755,7 @@ mod tests {
         let sender = ClientSender::new(outbox.clone());
         let (tx, _rx) = bounded(1);
         let decoder = Decoder {
+            screens: Arc::default(),
             store: PictureStore::default(),
             ctx: egui::Context::default(),
             tx,
@@ -620,6 +765,7 @@ mod tests {
         let frame = TileEncoder::new()
             .encode(&vec![160; 64 * 64 * 4], 64, 64, 80, true)
             .unwrap();
+        decoder.watch_screen(7);
         decoder.submit(7, StreamKind::Screen, frame.clone(), sender.clone());
         decoder.submit(7, StreamKind::Screen, frame, sender);
         assert!(matches!(
