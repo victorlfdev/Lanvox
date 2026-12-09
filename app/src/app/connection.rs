@@ -314,6 +314,7 @@ impl LanvoxApp {
         self.textures.clear();
         self.cursor_textures.clear();
         self.watching.clear();
+        self.screen_startup.clear();
         self.unwatched.clear();
         self.focused = None;
     }

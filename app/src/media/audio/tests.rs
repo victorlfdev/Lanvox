@@ -84,7 +84,7 @@ fn capture_makes_20ms_frames_at_24khz_from_48khz() {
         shared: shared.clone(),
         mixer: mixer.clone(),
         resampler: Resampler::new(48_000.0, RATE as f64),
-        frame: Vec::new(),
+        frame: Vec::with_capacity(FRAME),
         quiet_frames: VAD_TRAILING_FRAMES,
         was_speaking: false,
         lead_in: std::collections::VecDeque::new(),
@@ -94,7 +94,9 @@ fn capture_makes_20ms_frames_at_24khz_from_48khz() {
         started: Instant::now(),
     };
     // 100 ms of a 440 Hz tone at 48 kHz.
+    let frame_buffer = st.frame.as_ptr();
     st.feed((0..4800).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5));
+    assert_eq!(st.frame.as_ptr(), frame_buffer);
     let mut out = Vec::new();
     mixer.pull(&mut out, FRAME * 5);
     let heard = out.iter().filter(|v| v.abs() > 0.01).count();

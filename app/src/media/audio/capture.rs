@@ -7,10 +7,13 @@ impl CaptureState {
             let s = s * gain;
             let frame = &mut self.frame;
             self.resampler.push([s], |v| frame.push(v[0]));
-            while self.frame.len() >= FRAME {
+            while self.frame.len() > FRAME {
                 let rest = self.frame.split_off(FRAME);
                 self.finish_frame();
                 self.frame = rest;
+            }
+            if self.frame.len() == FRAME {
+                self.finish_frame();
             }
         }
     }

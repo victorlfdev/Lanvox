@@ -139,6 +139,7 @@ pub struct LanvoxApp {
     pub share: Option<ScreenShare>,
     pub camera: Option<CameraSession>,
     pub camera_preview: Option<CameraSession>,
+    screen_startup: HashMap<StreamKey, streaming::ScreenStartup>,
     pub watching: HashSet<StreamKey>,
     /// Streams the user stopped watching on purpose; they are not auto-started again
     /// until the sharer stops and starts a new stream.
@@ -269,6 +270,7 @@ impl LanvoxApp {
             share: None,
             camera: None,
             camera_preview: None,
+            screen_startup: HashMap::new(),
             watching: HashSet::new(),
             unwatched: HashSet::new(),
             focused: None,

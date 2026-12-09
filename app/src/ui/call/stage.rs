@@ -167,10 +167,13 @@ fn video_stage(
         app.stream_stats(key)
             .map(|(w, h, fps, kbps, decode_ms, queue_ms, decoder)| {
                 let summary = format!("{w}×{h} · {fps:.0} fps · {decoder}");
-                let detail = format!(
+                let mut detail = format!(
                     "Recepção: {w}×{h} · {fps:.0} fps · {:.1} Mb/s\nDecoder: {decoder}\nDecodificação: {decode_ms:.1} ms\nFila do decoder: {queue_ms:.1} ms",
                     kbps / 1000.0
                 );
+                if let Some(elapsed) = app.screen_startup_time(key) {
+                    detail.push_str(&format!("\nInscrição até a primeira textura: {} ms", elapsed.as_millis()));
+                }
                 (summary, detail)
             })
             .unwrap_or_default()

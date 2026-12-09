@@ -1,6 +1,31 @@
 use super::*;
 
+pub(super) enum ScreenStartup {
+    Waiting {
+        since: Instant,
+        previous: Option<u64>,
+    },
+    Ready(Duration),
+}
+
+impl ScreenStartup {
+    fn uploaded(&mut self, version: u64, now: Instant) {
+        if let Self::Waiting { since, previous } = self {
+            if *previous != Some(version) {
+                *self = Self::Ready(now.duration_since(*since));
+            }
+        }
+    }
+}
+
 impl LanvoxApp {
+    pub(crate) fn screen_startup_time(&self, key: StreamKey) -> Option<Duration> {
+        match self.screen_startup.get(&key)? {
+            ScreenStartup::Ready(duration) => Some(*duration),
+            ScreenStartup::Waiting { .. } => None,
+        }
+    }
+
     pub fn toggle_camera(&mut self, ctx: &egui::Context) {
         let me = self.me();
         if self.camera.take().is_some() {
@@ -126,6 +151,14 @@ impl LanvoxApp {
     fn subscribe_screen(&mut self, key: StreamKey) {
         let Some(client) = &self.client else { return };
         if self.watching.insert(key) {
+            let previous = self.pictures.with(|map| map.get(&key).map(|p| p.version));
+            self.screen_startup.insert(
+                key,
+                ScreenStartup::Waiting {
+                    since: Instant::now(),
+                    previous,
+                },
+            );
             self.decoder.watch_screen(key.0);
             client.send(ClientMsg::Watch {
                 owner: key.0,
@@ -172,6 +205,7 @@ impl LanvoxApp {
     }
 
     pub(super) fn clear_video(&mut self, key: StreamKey) {
+        self.screen_startup.remove(&key);
         self.pictures.remove(key);
         self.textures.remove(&key);
         if key.1 == StreamKind::Screen {
@@ -226,6 +260,9 @@ impl LanvoxApp {
                             ctx.load_texture(format!("stream-{}-{:?}", key.0, key.1), image, opts);
                         self.textures.insert(key, (tex, version));
                     }
+                }
+                if let Some(startup) = self.screen_startup.get_mut(&key) {
+                    startup.uploaded(version, Instant::now());
                 }
             }
             Some(None) => {}
@@ -309,5 +346,26 @@ impl LanvoxApp {
                 )
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn startup_records_only_the_first_fresh_texture() {
+        let since = Instant::now();
+        for previous in [None, Some(7)] {
+            let mut startup = ScreenStartup::Waiting { since, previous };
+            if let Some(version) = previous {
+                startup.uploaded(version, since);
+                assert!(matches!(startup, ScreenStartup::Waiting { .. }));
+            }
+            let elapsed = Duration::from_millis(35);
+            startup.uploaded(8, since + elapsed);
+            startup.uploaded(9, since + elapsed + elapsed);
+            assert!(matches!(startup, ScreenStartup::Ready(value) if value == elapsed));
+        }
     }
 }
