@@ -1,5 +1,6 @@
-# Lanvox 0.5.0
+# Lanvox 0.5.1
 
+- Correção de segurança: `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 e RUSTSEC-2026-0659).
 - No Windows, fechar a janela mantém o Lanvox na área de notificação, com conexões, chamadas e alertas ativos. **Sair do Lanvox** no menu do ícone encerra o aplicativo. A opção fica em Preferências › Inicialização, junto de **Iniciar minimizado** quando o Lanvox abre com o Windows.
 - O ícone da área de notificação indica não lidas, voz, fala, microfone desativado e áudio desativado. Durante chamadas, o menu e a miniatura da barra de tarefas oferecem microfone, áudio e **Sair da voz**. A barra de tarefas mostra o contador de não lidas e pisca quando chega um alerta com a janela fora de foco.
 - Ausência automática após 10 minutos sem atividade (ajustável de 1 a 120). A presença volta a Online quando você retorna, e uma presença escolhida manualmente não é alterada. O computador não entra em suspensão durante chamadas, e o monitor permanece ligado com vídeo ativo.
@@ -8,7 +9,7 @@
 - O controle automático de ganho vem ligado por padrão e pode ser desligado em Configurações › Voz. O atraso ao soltar a tecla de Pressione para falar é ajustável. Há avisos de fala com o microfone desativado e de microfone sem sinal. O áudio acompanha a troca do dispositivo padrão do Windows.
 - A prévia da sala de voz mostra quem está presente. O seletor rápido aceita os prefixos `#`, `!`, `@` e `*`. A conversa ganha os atalhos `Ctrl+F`, `Ctrl+P`, `Ctrl+U` e `F1`, e a caixa de entrada tem botão próprio. O tema escuro foi revisado.
 
-Esta atualização mantém o protocolo 7. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele. Fechar a janela agora mantém o aplicativo aberto na área de notificação.
+Esta atualização mantém o protocolo 7. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele. Fechar a janela agora mantém o aplicativo aberto na área de notificação. A versão 0.5.0 não foi publicada; seu conteúdo está nesta versão.
 
 # Lanvox 0.4.4
 
