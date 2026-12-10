@@ -54,6 +54,7 @@ impl LanvoxApp {
                     .as_ref()
                     .map(|c| c.address.as_str())
                     .unwrap_or_default();
+                self.attention = true;
                 crate::notifications::notify_message(
                     &format!("Lanvox · {}", m.author_name),
                     &body,

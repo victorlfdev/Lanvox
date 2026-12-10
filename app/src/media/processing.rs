@@ -9,7 +9,10 @@ use std::sync::Arc;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use nnnoiseless::DenoiseState;
 use parking_lot::Mutex;
-use sonora::config::{EchoCanceller, EchoCanceller3Config, NoiseSuppression, TransparentModeType};
+use sonora::config::{
+    AdaptiveDigital, EchoCanceller, EchoCanceller3Config, GainController2, NoiseSuppression,
+    TransparentModeType,
+};
 use sonora::{AudioProcessing, Config, StreamConfig};
 
 const BLOCK: usize = 240; // 10 ms at 24 kHz.
@@ -168,6 +171,8 @@ struct CaptureEngine {
     echo_present: bool,
     /// 0 = untouched microphone, 1 = fully echo-cancelled; ramped smoothly.
     wet: f32,
+    /// Automatic gain, run last so the dry/cancelled blend above cannot bypass it.
+    agc: Option<AudioProcessing>,
 }
 
 impl CaptureEngine {
@@ -216,6 +221,28 @@ pub struct AudioProcessor {
     use_rnnoise: AtomicBool,
     speech_probability: AtomicU32,
     delay_ms: AtomicU32,
+    agc: AtomicBool,
+}
+
+/// WebRTC AGC2 with its own speech detector: quiet voices are raised gradually,
+/// background noise is not raised above -50 dBFS, and a limiter prevents clipping.
+fn agc_processor() -> AudioProcessing {
+    AudioProcessing::builder()
+        .config(Config {
+            gain_controller2: Some(GainController2 {
+                input_volume_controller: false,
+                adaptive_digital: Some(AdaptiveDigital {
+                    max_gain_db: 30.0,
+                    initial_gain_db: 6.0,
+                    ..AdaptiveDigital::default()
+                }),
+                fixed_digital: Default::default(),
+            }),
+            ..Config::default()
+        })
+        .capture_config(StreamConfig::new(24_000, 1))
+        .render_config(StreamConfig::new(24_000, 1))
+        .build()
 }
 
 fn config(echo: bool, noise: bool) -> Config {
@@ -246,6 +273,7 @@ impl AudioProcessor {
                 mic_history: VecDeque::new(),
                 echo_present: false,
                 wet: 0.0,
+                agc: None,
             }),
             render_tx,
             render_rx,
@@ -254,7 +282,13 @@ impl AudioProcessor {
             use_rnnoise: AtomicBool::new(true),
             speech_probability: AtomicU32::new((-1.0f32).to_bits()),
             delay_ms: AtomicU32::new(40),
+            agc: AtomicBool::new(false),
         })
+    }
+
+    /// Turns automatic gain control on or off for the next processed block.
+    pub fn set_automatic_gain(&self, enabled: bool) {
+        self.agc.store(enabled, Ordering::Relaxed);
     }
 
     pub fn configure(&self, echo_cancellation: bool, noise_suppression: bool) {
@@ -318,6 +352,12 @@ impl AudioProcessor {
                 .processor
                 .apply_config(config(configured.0, configured.1));
             engine.configured = configured;
+        }
+        let agc = self.agc.load(Ordering::Relaxed);
+        if agc && engine.agc.is_none() {
+            engine.agc = Some(agc_processor());
+        } else if !agc {
+            engine.agc = None;
         }
         if rnnoise && engine.rnnoise.is_none() {
             engine.rnnoise = Some(Rnnoise::new());
@@ -397,6 +437,15 @@ impl AudioProcessor {
                 probability_sum += stage.process(&mut output);
                 blocks += 1;
             }
+            if let Some(agc) = engine.agc.as_mut() {
+                let input = output;
+                agc.process_capture_f32(&[&input], &mut [&mut output])
+                    .map_err(|error| error.to_string())?;
+                // The limiter can overshoot full scale by a hair.
+                for sample in &mut output {
+                    *sample = sample.clamp(-1.0, 1.0);
+                }
+            }
             chunk.copy_from_slice(&output);
         }
         let probability = if blocks > 0 {
@@ -413,6 +462,31 @@ impl AudioProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_gain_keeps_audio_bounded_and_can_be_switched_off() {
+        let processor = AudioProcessor::new();
+        processor.set_automatic_gain(true);
+        let mut peak = 0.0f32;
+        for frame in 0..150 {
+            let mut input: Vec<_> = (0..480)
+                .map(|sample| ((frame * 480 + sample) as f32 * 0.05).sin() * 0.9)
+                .collect();
+            processor.process_capture(&mut input).unwrap();
+            assert!(input.iter().all(|sample| sample.is_finite()));
+            peak = input
+                .iter()
+                .fold(peak, |peak, sample| peak.max(sample.abs()));
+        }
+        assert!(
+            peak <= 1.0,
+            "the limiter keeps loud input from clipping: {peak}"
+        );
+        processor.set_automatic_gain(false);
+        let mut input = vec![0.01; 480];
+        processor.process_capture(&mut input).unwrap();
+        assert!(processor.capture.lock().agc.is_none());
+    }
 
     #[test]
     fn processing_handles_twenty_ms_voice_with_playback_reference() {

@@ -322,6 +322,7 @@ pub struct Settings {
     pub channel_width: f32,
     pub member_width: f32,
     pub auto_reconnect: bool,
+    pub auto_watch_screens: bool,
     pub notifications: bool,
     pub do_not_disturb: bool,
     pub access_token: String,
@@ -337,6 +338,24 @@ pub struct Settings {
     pub sounds_volume: f32,
     pub mute_hotkey: Hotkey,
     pub deafen_hotkey: Hotkey,
+    /// Closing the window keeps Lanvox running in the notification area.
+    pub close_to_tray: bool,
+    /// When started with Windows, open straight into the notification area.
+    pub start_minimized: bool,
+    /// The person already saw the hint that closing keeps Lanvox in the tray.
+    pub tray_hint_shown: bool,
+    /// Unread count on the taskbar button.
+    pub taskbar_badge: bool,
+    /// Minutes without input before going away; 0 turns it off.
+    pub auto_away_minutes: u32,
+    /// Show a camera preview before the camera goes live.
+    pub camera_preview_first: bool,
+    /// Keep people without video in the call grid while someone has video.
+    pub show_non_video: bool,
+    /// Raise quiet voices and limit loud ones before sending.
+    pub automatic_gain_control: bool,
+    /// Push-to-talk keeps sending this long after the key is released.
+    pub ptt_release_ms: u32,
 }
 
 impl Default for Settings {
@@ -389,9 +408,10 @@ impl Default for Settings {
             chat_text_size: 15.0,
             chat_group_spacing: 14.0,
             theme: 0,
-            channel_width: 240.0,
-            member_width: 240.0,
+            channel_width: 302.0,
+            member_width: 264.0,
             auto_reconnect: true,
+            auto_watch_screens: true,
             notifications: true,
             do_not_disturb: false,
             access_token: String::new(),
@@ -407,6 +427,15 @@ impl Default for Settings {
             sounds_volume: 0.6,
             mute_hotkey: Hotkey::new(true, true, false, 0x4D),
             deafen_hotkey: Hotkey::new(true, true, false, 0x44),
+            close_to_tray: crate::desktop_shell::HAS_TRAY,
+            start_minimized: false,
+            tray_hint_shown: false,
+            taskbar_badge: true,
+            auto_away_minutes: 10,
+            camera_preview_first: true,
+            show_non_video: true,
+            automatic_gain_control: true,
+            ptt_release_ms: 20,
         }
     }
 }

@@ -120,6 +120,18 @@ pub(super) fn voice_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                 .size(12.0)
                 .color(theme::color(theme::TEXT_FAINT)),
         );
+        if ui
+            .add(
+                egui::Slider::new(&mut app.settings.ptt_release_ms, 0..=2000)
+                    .suffix(" ms")
+                    .text("Atraso ao soltar a tecla"),
+            )
+            .on_hover_text("Continua transmitindo por este tempo depois de soltar a tecla, para não cortar o fim da frase.")
+            .changed()
+        {
+            app.audio_shared
+                .set_ptt_release_ms(app.settings.ptt_release_ms);
+        }
     } else if mode == InputMode::SmartVoice {
         ui.add_space(6.0);
         level_meter(app, ui);
@@ -189,6 +201,20 @@ fn voice_processing(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                 "Usar RNNoise (rede neural, mais forte)",
             )
             .changed();
+    }
+    if ui
+        .checkbox(
+            &mut app.settings.automatic_gain_control,
+            "Controle automático de ganho",
+        )
+        .on_hover_text(
+            "Aumenta aos poucos uma voz baixa e limita picos, sem amplificar o ruído de fundo.",
+        )
+        .changed()
+    {
+        app.audio_shared
+            .processor
+            .set_automatic_gain(app.settings.automatic_gain_control);
     }
     if changed {
         app.audio_shared.processor.set_rnnoise(app.settings.rnnoise);
@@ -385,7 +411,14 @@ pub(super) fn sounds_and_shortcuts(app: &mut LanvoxApp, ui: &mut egui::Ui) {
     );
 }
 
+/// Shown when the microphone delivers only digital silence.
+pub(crate) const SILENT_INPUT: &str =
+    "O microfone não está enviando som. Confira se ele está silenciado no Windows ou escolha outro dispositivo.";
+
 pub(super) fn level_meter(app: &LanvoxApp, ui: &mut egui::Ui) {
+    if app.audio.is_some() && app.audio_shared.input_silent.load(Ordering::Relaxed) {
+        ui.colored_label(theme::color(theme::YELLOW), SILENT_INPUT);
+    }
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 10.0), Sense::hover());
     let to_x = |db: f32| rect.left() + rect.width() * ((db + 100.0) / 100.0).clamp(0.0, 1.0);
@@ -592,6 +625,15 @@ pub(super) fn video_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
         });
         ui.checkbox(&mut app.settings.camera.mirror, "Espelhar minha prévia");
     });
+    ui.checkbox(
+        &mut app.settings.camera_preview_first,
+        "Mostrar uma prévia antes de ligar a câmera",
+    );
+    ui.checkbox(
+        &mut app.settings.show_non_video,
+        "Mostrar participantes sem vídeo na grade da chamada",
+    )
+    .on_hover_text("Desmarcado, a grade mostra só câmeras e transmissões enquanto houver alguma.");
     if app.settings.camera != previous_quality {
         app.settings.camera = app.settings.camera.normalized();
         app.save_preferences();

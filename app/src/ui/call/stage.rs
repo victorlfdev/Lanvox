@@ -354,10 +354,10 @@ pub(super) fn controls(app: &mut LanvoxApp, ui: &mut egui::Ui, chat_channel: Opt
         )
         .clicked()
         {
-            app.toggle_camera(&ctx);
+            app.request_camera(&ctx);
         }
         let live = app.share.is_some();
-        if widgets::round_button(
+        let screen = widgets::round_button(
             ui,
             Icon::Screen,
             size,
@@ -367,18 +367,15 @@ pub(super) fn controls(app: &mut LanvoxApp, ui: &mut egui::Ui, chat_channel: Opt
                 theme::color(theme::INPUT)
             },
             if live {
-                "Parar transmissão"
+                "Transmissão: trocar fonte ou parar"
             } else {
                 "Compartilhar sua tela"
             },
-        )
-        .clicked()
-        {
-            if live {
-                app.stop_share();
-            } else {
-                app.open_share_picker();
-            }
+        );
+        if live {
+            super::live_share_menu(app, &screen);
+        } else if screen.clicked() {
+            app.open_share_picker();
         }
         let deaf = app.audio_shared.deafened.load(Ordering::Relaxed);
         let muted = app.audio_shared.muted.load(Ordering::Relaxed) || deaf;

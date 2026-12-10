@@ -52,6 +52,8 @@ fn muted_capture_is_never_transmitted_later_as_voice_preroll() {
         smart: SmartVad::new(),
         encoder: VoiceEncoder::new().unwrap(),
         started: Instant::now(),
+        silence: SilenceWatch::default(),
+        raw_signal: false,
     };
     capture.finish_frame();
     assert!(
@@ -92,6 +94,8 @@ fn capture_makes_20ms_frames_at_24khz_from_48khz() {
         smart: SmartVad::new(),
         encoder: VoiceEncoder::new().unwrap(),
         started: Instant::now(),
+        silence: SilenceWatch::default(),
+        raw_signal: false,
     };
     // 100 ms of a 440 Hz tone at 48 kHz.
     let frame_buffer = st.frame.as_ptr();
@@ -153,4 +157,26 @@ fn stopping_one_screen_clears_only_its_audio_buffer() {
     let streams = mixer.streams.lock();
     assert!(!streams.contains_key(&1));
     assert!(streams.contains_key(&2));
+}
+
+#[test]
+fn silent_microphone_is_reported_only_after_a_long_run_of_zeros() {
+    let mut watch = SilenceWatch::default();
+    for _ in 0..SilenceWatch::NEVER_HEARD_FRAMES - 1 {
+        assert!(!watch.frame(false));
+    }
+    assert!(
+        watch.frame(false),
+        "a device that never sent sound is reported after 8 s"
+    );
+    assert!(!watch.frame(true));
+    // Once it has worked, pauses between words (zeros from virtual mics) are tolerated.
+    for _ in 0..SilenceWatch::NEVER_HEARD_FRAMES * 2 {
+        assert!(!watch.frame(false));
+    }
+    let mut reported = false;
+    for _ in 0..SilenceWatch::WENT_SILENT_FRAMES {
+        reported = watch.frame(false);
+    }
+    assert!(reported);
 }

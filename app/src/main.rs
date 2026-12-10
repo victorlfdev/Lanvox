@@ -21,6 +21,8 @@ mod categories;
 #[cfg(feature = "gui")]
 mod demo;
 #[cfg(feature = "gui")]
+mod desktop_shell;
+#[cfg(feature = "gui")]
 mod file_transfer;
 mod host_backup;
 mod host_cli;
@@ -142,6 +144,14 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([940.0, 500.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);
+    }
+    // Started by Windows sign-in with "start minimized": stay in the tray until opened.
+    if screenshot.is_none()
+        && desktop_shell::HAS_TRAY
+        && args.iter().any(|arg| arg == "--autostart")
+        && settings::Settings::load().start_minimized
+    {
+        viewport = viewport.with_visible(false);
     }
     if screenshot.is_some() {
         // Don't steal focus from the person while a check runs.

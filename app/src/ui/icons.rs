@@ -30,6 +30,7 @@ pub enum Icon {
     Smile,
     Trash,
     Pin,
+    Inbox,
     PlusCircle,
     Phone,
     Send,
@@ -295,6 +296,30 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.line_segment([at(6.0, 6.0), at(7.0, 21.0)], s);
             p.line_segment([at(18.0, 6.0), at(17.0, 21.0)], s);
             p.line_segment([at(7.0, 21.0), at(17.0, 21.0)], s);
+        }
+        Icon::Inbox => {
+            p.add(Shape::closed_line(
+                vec![
+                    at(3.0, 14.0),
+                    at(6.0, 5.0),
+                    at(18.0, 5.0),
+                    at(21.0, 14.0),
+                    at(21.0, 20.0),
+                    at(3.0, 20.0),
+                ],
+                s,
+            ));
+            p.add(Shape::line(
+                vec![
+                    at(3.0, 14.0),
+                    at(8.0, 14.0),
+                    at(10.0, 16.0),
+                    at(14.0, 16.0),
+                    at(16.0, 14.0),
+                    at(21.0, 14.0),
+                ],
+                s,
+            ));
         }
         Icon::Pin => {
             p.add(Shape::convex_polygon(

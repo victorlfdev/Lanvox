@@ -16,6 +16,18 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
         )
         .show(ui, |ui| {
             let wide = ui.available_width() >= 720.0;
+            let shortcuts = matches!(app.modal, crate::app::Modal::None)
+                && !app.quick.open
+                && app.workspace_ui.profile.is_none()
+                && !app.workspace_ui.group_open
+                && !app.workspace_ui.managing
+                && app.workspace_ui.editing.is_none()
+                && app.workspace_ui.deleting.is_none();
+            let shortcut =
+                |key| shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+            let find = shortcut(egui::Key::F);
+            let members = shortcut(egui::Key::U);
+            let pins = shortcut(egui::Key::P);
             let narrow_members = ui.available_width() <= 650.0;
             let members_visible = if narrow_members {
                 app.workspace_ui.members_overlay_open
@@ -38,6 +50,8 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                             r,
                             if ch.guild == 0 {
                                 Icon::Users
+                            } else if ch.kind == crate::model::ChannelKind::Voice {
+                                Icon::Speaker
                             } else {
                                 Icon::Hash
                             },
@@ -67,6 +81,7 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                             theme::TEXT_MUTED,
                             "Mais opções da conversa",
                         );
+                        let mut open_pins = pins;
                         egui::Popup::menu(&more).show(|ui| {
                             if !ch.topic.is_empty() {
                                 ui.label(&ch.topic);
@@ -76,11 +91,8 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                                 ui.label(crate::branding::ADMIN_VISIBILITY_NOTICE);
                                 ui.separator();
                             }
-                            if ui.button("Mensagens fixadas").clicked() {
-                                app.workspace_ui.pinned_only = true;
-                                app.workspace_ui.search_open = false;
-                                app.workspace_ui.inbox_open = false;
-                                app.workspace(WorkspaceCommand::Pinned { channel: ch.id });
+                            if ui.button("Mensagens fixadas · Ctrl+P").clicked() {
+                                open_pins = true;
                                 ui.close();
                             }
                             if ui.button("Configurações da conversa").clicked() {
@@ -89,6 +101,13 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                                 ui.close();
                             }
                         });
+                        if open_pins {
+                            app.workspace_ui.pinned_only = true;
+                            app.workspace_ui.search_open = false;
+                            app.workspace_ui.inbox_open = false;
+                            app.workspace_ui.members_overlay_open = false;
+                            app.workspace(WorkspaceCommand::Pinned { channel: ch.id });
+                        }
                         if widgets::icon_button(
                             ui,
                             Icon::Users,
@@ -105,6 +124,7 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                             },
                         )
                         .clicked()
+                            || members
                         {
                             if narrow_members {
                                 app.workspace_ui.members_overlay_open = !members_visible;
@@ -154,9 +174,12 @@ pub fn header_panel(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                                     .hint_text("Buscar mensagens")
                                     .margin(Margin::symmetric(8, 5)),
                             );
+                            if find {
+                                field.request_focus();
+                            }
                             field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         } else {
-                            ui.button("Buscar").clicked()
+                            ui.button("Buscar").clicked() || find
                         };
                         if submit {
                             app.workspace_ui.members_overlay_open = false;

@@ -374,10 +374,16 @@ impl LanvoxApp {
                                 && preference.allows(mentioned, now_secs())
                             {
                                 let body = if self.settings.notification_preview {
-                                    message.text.chars().take(220).collect::<String>()
+                                    crate::mentions::display(&message.text, |id| {
+                                        Some(host.view.user_name(id))
+                                    })
+                                    .chars()
+                                    .take(220)
+                                    .collect::<String>()
                                 } else {
                                     "Você recebeu uma nova mensagem.".into()
                                 };
+                                self.attention = true;
                                 crate::notifications::notify_message(
                                     &format!("{} · {}", host.view.name, message.author_name),
                                     &body,

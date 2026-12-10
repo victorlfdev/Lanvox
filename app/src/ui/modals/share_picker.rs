@@ -39,12 +39,21 @@ pub(super) fn share_picker(app: &mut LanvoxApp, ctx: &egui::Context) {
             .is_some_and(|source| {
                 matches!(source.id, SourceId::Window(_)) == app.picker.windows_tab
             });
+    let switching = app.share.is_some();
     let response = components::modal(
         ctx,
         "share-picker",
-        "Compartilhar sua tela",
+        if switching {
+            "Trocar fonte da transmissão"
+        } else {
+            "Compartilhar sua tela"
+        },
         components::ModalOptions::new(720.0)
-            .primary("Iniciar transmissão")
+            .primary(if switching {
+                "Trocar fonte"
+            } else {
+                "Iniciar transmissão"
+            })
             .enabled(can_go)
             .secondary("Cancelar"),
         |ui| {
@@ -156,12 +165,32 @@ pub(super) fn share_picker(app: &mut LanvoxApp, ctx: &egui::Context) {
                                             );
                                         }
                                         let source = &app.picker.sources[index];
+                                        let blocked = crate::media::screen::source_state(source.id)
+                                            == crate::media::screen::SourceState::Protected;
+                                        if blocked {
+                                            let badge = Rect::from_min_size(
+                                                thumbnail.left_top() + vec2(6.0, 6.0),
+                                                vec2(112.0, 18.0),
+                                            );
+                                            ui.painter().rect_filled(badge, 4.0, Color32::from_black_alpha(190));
+                                            ui.painter().text(
+                                                badge.center(),
+                                                Align2::CENTER_CENTER,
+                                                "Captura bloqueada",
+                                                FontId::proportional(11.0),
+                                                theme::color(theme::YELLOW),
+                                            );
+                                        }
                                         let label = if source.app.is_empty() {
                                             source.name.clone()
                                         } else {
                                             format!("{} — {}", source.name, source.app)
                                         };
-                                        let response = response.on_hover_text(&label);
+                                        let response = response.on_hover_text(if blocked {
+                                            format!("{label}\nO aplicativo bloqueia a captura; os participantes podem ver uma imagem preta.")
+                                        } else {
+                                            label.clone()
+                                        });
                                         if response.gained_focus() {
                                             response.scroll_to_me(Some(Align::Center));
                                         }

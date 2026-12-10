@@ -245,9 +245,13 @@ pub fn rail(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                 if app.connected()
                     && widgets::icon_button(
                         ui,
-                        Icon::Pin,
+                        Icon::Inbox,
                         34.0,
-                        theme::color(theme::TEXT_MUTED),
+                        if app.workspace_ui.inbox_open {
+                            theme::TEXT_BRIGHT
+                        } else {
+                            theme::color(theme::TEXT_MUTED)
+                        },
                         "Caixa de entrada",
                     )
                     .clicked()

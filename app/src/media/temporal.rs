@@ -862,12 +862,11 @@ impl TemporalDecoder {
                 #[cfg(windows)]
                 let backend = match super::hw_h264::HwDecoder::new(frame.width, frame.height, 60) {
                     Ok(decoder) => DecoderBackend::Hardware(decoder),
-                    Err(error) => {
-                        eprintln!(
-                            "Decoder H.264 por hardware indisponível; usando OpenH264: {error}"
-                        );
-                        DecoderBackend::OpenH264(Box::new(new_decoder()?))
-                    }
+                    Err(hardware_error) => DecoderBackend::OpenH264(Box::new(
+                        new_decoder().map_err(|software_error| {
+                            format!("Falha ao iniciar decodificação H.264. Hardware: {hardware_error}. OpenH264: {software_error}")
+                        })?,
+                    )),
                 };
                 #[cfg(not(windows))]
                 let backend = DecoderBackend::OpenH264(Box::new(new_decoder()?));

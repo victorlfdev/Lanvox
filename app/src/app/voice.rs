@@ -211,6 +211,25 @@ impl LanvoxApp {
         self.send(ClientMsg::LeaveVoice);
     }
 
+    /// Tells the person once in a while that they are talking into a muted microphone.
+    pub(super) fn warn_speaking_while_muted(&mut self) {
+        let in_call = self.audio.is_some()
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.my_voice().channel.is_some());
+        let frames = self
+            .audio_shared
+            .speaking_muted_frames
+            .load(Ordering::Relaxed);
+        if self.muted_speech.observe(frames, in_call, Instant::now()) {
+            let key = self.settings.mute_hotkey.label();
+            self.notify(format!(
+                "Você está falando com o microfone desativado. Clique no microfone ou pressione {key} para ativá-lo."
+            ));
+        }
+    }
+
     pub fn toggle_mute(&mut self) {
         let sh = &self.audio_shared;
         let was_silenced = sh.muted.load(Ordering::Relaxed) || sh.deafened.load(Ordering::Relaxed);
@@ -268,4 +287,74 @@ impl LanvoxApp {
     }
 
     // ----- camera -----
+}
+
+/// Counts sustained speech into a muted microphone, with a pause between reminders.
+#[derive(Debug, Default)]
+pub(crate) struct MutedSpeech {
+    last: u32,
+    run: u32,
+    last_growth: Option<Instant>,
+    last_warning: Option<Instant>,
+}
+
+impl MutedSpeech {
+    /// About 300 ms of speech (20 ms frames).
+    const SPEECH_FRAMES: u32 = 15;
+    const COOLDOWN: Duration = Duration::from_secs(30);
+    const GAP: Duration = Duration::from_millis(1500);
+
+    /// Takes the capture's running frame count; true when a reminder is due.
+    pub(crate) fn observe(&mut self, frames: u32, in_call: bool, now: Instant) -> bool {
+        let grown = frames.wrapping_sub(self.last);
+        self.last = frames;
+        if !in_call {
+            self.run = 0;
+            return false;
+        }
+        if grown > 0 {
+            self.run = self.run.saturating_add(grown);
+            self.last_growth = Some(now);
+        } else if self
+            .last_growth
+            .is_none_or(|at| now.duration_since(at) > Self::GAP)
+        {
+            self.run = 0;
+        }
+        let rested = self
+            .last_warning
+            .is_none_or(|at| now.duration_since(at) >= Self::COOLDOWN);
+        if self.run >= Self::SPEECH_FRAMES && rested {
+            self.run = 0;
+            self.last_warning = Some(now);
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod muted_speech_tests {
+    use super::*;
+
+    #[test]
+    fn reminds_after_sustained_speech_and_then_rests() {
+        let start = Instant::now();
+        let mut watch = MutedSpeech::default();
+        assert!(!watch.observe(5, true, start));
+        assert!(watch.observe(20, true, start + Duration::from_millis(250)));
+        // More speech right away does not repeat the reminder.
+        assert!(!watch.observe(60, true, start + Duration::from_secs(5)));
+        assert!(watch.observe(100, true, start + Duration::from_secs(36)));
+    }
+
+    #[test]
+    fn short_noises_and_time_outside_calls_do_not_count() {
+        let start = Instant::now();
+        let mut watch = MutedSpeech::default();
+        assert!(!watch.observe(8, true, start));
+        assert!(!watch.observe(8, true, start + Duration::from_secs(3)));
+        assert!(!watch.observe(16, true, start + Duration::from_millis(3100)));
+        assert!(!watch.observe(80, false, start + Duration::from_secs(4)));
+    }
 }

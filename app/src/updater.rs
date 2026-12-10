@@ -421,7 +421,7 @@ mod client {
             }
             AutomaticAction::Install => {
                 match launch_installer() {
-                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Ok(()) => crate::desktop_shell::quit(ctx),
                     Err(error) => set(State::Failed(error)),
                 }
                 ctx.request_repaint();

@@ -70,13 +70,13 @@ pub fn configure(ctx: &egui::Context, scale: f32, density: u8, palette: u8) {
 }
 
 /// Surface colours of the default dark theme.
-pub const SIDEBAR: Color32 = Color32::from_rgb(0x2b, 0x2d, 0x31);
-pub const RAIL: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x22);
-pub const CHAT: Color32 = Color32::from_rgb(0x31, 0x33, 0x38);
-pub const PANEL: Color32 = Color32::from_rgb(0x23, 0x24, 0x28);
-pub const INPUT: Color32 = Color32::from_rgb(0x38, 0x3a, 0x40);
-pub const HOVER: Color32 = Color32::from_rgb(0x35, 0x37, 0x3c);
-pub const SELECTED: Color32 = Color32::from_rgb(0x40, 0x42, 0x49);
+pub const SIDEBAR: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+pub const RAIL: Color32 = Color32::from_rgb(0x11, 0x11, 0x13);
+pub const CHAT: Color32 = Color32::from_rgb(0x1b, 0x1b, 0x1f);
+pub const PANEL: Color32 = Color32::from_rgb(0x17, 0x17, 0x19);
+pub const INPUT: Color32 = Color32::from_rgb(0x23, 0x23, 0x27);
+pub const HOVER: Color32 = Color32::from_rgb(0x26, 0x26, 0x2b);
+pub const SELECTED: Color32 = Color32::from_rgb(0x30, 0x30, 0x35);
 pub const CALL_BG: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
 pub const TILE_BG: Color32 = Color32::from_rgb(0x1e, 0x1f, 0x22);
 
@@ -85,20 +85,20 @@ pub const TEXT_BRIGHT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xa8, 0xad, 0xb5);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(0xa8, 0xad, 0xb5);
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0xc7, 0xb6);
-pub const ACTION_FILL: Color32 = Color32::from_rgb(0x06, 0x67, 0x5f);
+pub const ACCENT: Color32 = Color32::from_rgb(0xa4, 0xab, 0xff);
+pub const ACTION_FILL: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
 pub const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x59);
 pub const RED: Color32 = Color32::from_rgb(0xd4, 0x2e, 0x38);
 /// Thin divider / header shadow line.
-pub const DIVIDER: Color32 = Color32::from_rgb(0x26, 0x27, 0x2b);
+pub const DIVIDER: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x31);
 /// Row background of a hovered chat message.
-pub const MESSAGE_HOVER: Color32 = Color32::from_rgb(0x2e, 0x30, 0x35);
+pub const MESSAGE_HOVER: Color32 = Color32::from_rgb(0x20, 0x20, 0x25);
 pub const LINK: Color32 = Color32::from_rgb(0x00, 0xa8, 0xfc);
 pub const YELLOW: Color32 = Color32::from_rgb(0xfa, 0xa6, 0x1a);
 
 pub const RAIL_W: f32 = 72.0;
-pub const SIDEBAR_W: f32 = 240.0;
-pub const MEMBERS_W: f32 = 240.0;
+pub const SIDEBAR_W: f32 = 302.0;
+pub const MEMBERS_W: f32 = 264.0;
 pub const HEADER_H: f32 = 48.0;
 pub const USER_PANEL_H: f32 = 56.0;
 

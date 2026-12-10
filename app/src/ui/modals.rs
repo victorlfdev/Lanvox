@@ -22,9 +22,11 @@ use crate::model::*;
 
 use crate::settings::PttKey;
 
+mod camera_preview;
 mod settings;
 mod share_picker;
 mod voice_settings;
+use camera_preview::*;
 use settings::*;
 use share_picker::*;
 use voice_settings::*;
@@ -35,6 +37,7 @@ pub fn show(app: &mut LanvoxApp, ctx: &egui::Context) {
         Modal::ConnectHost { address } => connect_host(app, ctx, address),
         Modal::JoinInvite { invite } => join_invite(app, ctx, invite),
         Modal::SharePicker => share_picker(app, ctx),
+        Modal::CameraPreview => camera_preview(app, ctx),
         Modal::Settings(tab) => settings(app, ctx, tab),
         Modal::CreateChannel {
             kind,

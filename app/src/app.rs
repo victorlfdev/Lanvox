@@ -31,6 +31,7 @@ mod platform;
 mod sessions;
 pub use sessions::BackgroundHost;
 mod connection;
+mod desktop;
 mod server_msgs;
 mod streaming;
 #[cfg(test)]
@@ -43,6 +44,8 @@ mod voice_notes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
     Account,
+    Notifications,
+    Startup,
     Voice,
     Video,
     Streaming,
@@ -53,6 +56,7 @@ pub enum SettingsTab {
 pub enum Modal {
     None,
     SharePicker,
+    CameraPreview,
     Settings(SettingsTab),
     CreateChannel {
         kind: ChannelKind,
@@ -139,6 +143,8 @@ pub struct LanvoxApp {
     pub share: Option<ScreenShare>,
     pub camera: Option<CameraSession>,
     pub camera_preview: Option<CameraSession>,
+    /// People whose camera this device does not show.
+    pub hidden_cameras: HashSet<UserId>,
     screen_startup: HashMap<StreamKey, streaming::ScreenStartup>,
     pub watching: HashSet<StreamKey>,
     /// Streams the user stopped watching on purpose; they are not auto-started again
@@ -185,6 +191,10 @@ pub struct LanvoxApp {
     pub avatar_textures: HashMap<UserId, (u64, egui::TextureHandle)>,
     pub file_pending: Option<Receiver<FileTask>>,
     pub notification_focused: bool,
+    pub shell: crate::desktop_shell::Shell,
+    muted_speech: voice::MutedSpeech,
+    /// A message alert arrived while unfocused; flash the taskbar button once.
+    pub attention: bool,
     pub desktop_events: std::sync::mpsc::Receiver<crate::notifications::DesktopAction>,
     pub local_identity: String,
     pub sfx_watch: crate::sfx::Watcher,
@@ -228,6 +238,10 @@ impl LanvoxApp {
         audio_shared.set_smart_margin_db(settings.smart_margin_db);
         audio_shared.set_input_gain(settings.input_gain);
         audio_shared
+            .processor
+            .set_automatic_gain(settings.automatic_gain_control);
+        audio_shared.set_ptt_release_ms(settings.ptt_release_ms);
+        audio_shared
             .ptt_vk
             .store(settings.ptt_key.vk(), Ordering::Relaxed);
         let mixer = Arc::new(Mixer::new());
@@ -270,6 +284,7 @@ impl LanvoxApp {
             share: None,
             camera: None,
             camera_preview: None,
+            hidden_cameras: HashSet::new(),
             screen_startup: HashMap::new(),
             watching: HashSet::new(),
             unwatched: HashSet::new(),
@@ -316,6 +331,9 @@ impl LanvoxApp {
             avatar_textures: HashMap::new(),
             file_pending: None,
             notification_focused: true,
+            shell: Default::default(),
+            muted_speech: Default::default(),
+            attention: false,
             desktop_events: if demo {
                 std::sync::mpsc::channel().1
             } else {
@@ -426,7 +444,10 @@ impl LanvoxApp {
     // ----- connection -----
 
     pub fn tick(&mut self, ctx: &egui::Context) {
-        self.notification_focused = ctx.input(|i| i.focused);
+        // While hidden in the tray, eframe repeats the last shown frame's input: only a
+        // visible window counts as focused, and its keys are not replayed.
+        let shown = ctx.input(|i| i.viewport().visible().unwrap_or(true));
+        self.notification_focused = shown && ctx.input(|i| i.focused);
         if self.screenshot.is_none() && !self.demo {
             crate::updater::poll(
                 ctx,
@@ -438,6 +459,7 @@ impl LanvoxApp {
                     && !self.new_host_pending,
             );
         }
+        self.keep_in_tray_on_close(ctx);
         let actions: Vec<_> = self.desktop_events.try_iter().collect();
         for action in actions {
             use crate::notifications::DesktopAction;
@@ -465,26 +487,29 @@ impl LanvoxApp {
                 }
                 DesktopAction::ToggleMute => self.toggle_mute(),
                 DesktopAction::ToggleDeafen => self.toggle_deafen(),
+                DesktopAction::LeaveVoice => self.leave_voice(),
                 DesktopAction::Settings => {
                     self.modal = Modal::Settings(SettingsTab::Account);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 DesktopAction::Exit => {
                     self.save_drafts();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    crate::desktop_shell::quit(ctx);
                 }
             }
         }
         if !self.demo {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
+        if shown && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
             self.quick.toggle();
         }
         // Configurable shortcuts while the window has focus (global ones arrive as desktop actions).
         let (mute_key, deafen_key) = (self.settings.mute_hotkey, self.settings.deafen_hotkey);
         let (mute_global, deafen_global) = crate::notifications::hotkey_status();
-        if !matches!(self.modal, Modal::Settings(_)) {
+        if shown && !matches!(self.modal, Modal::Settings(_)) {
             if !mute_global && ctx.input(|i| mute_key.pressed(i)) {
                 self.toggle_mute();
             }
@@ -506,6 +531,7 @@ impl LanvoxApp {
         if self.sfx_watch.ring(ringing) {
             crate::sfx::play(crate::sfx::Sfx::Ring, &self.settings);
         }
+        self.warn_speaking_while_muted();
         self.poll_file_task(ctx);
         self.poll_connection(ctx);
         self.poll_network();
@@ -602,6 +628,7 @@ impl LanvoxApp {
             .egui_key()
             .map(|k| ctx.input(|i| i.key_down(k)))
             .unwrap_or(false)
+            && ctx.input(|i| i.viewport().visible().unwrap_or(true))
             && !ctx.egui_wants_keyboard_input();
         self.audio_shared
             .ptt_window
@@ -631,9 +658,14 @@ impl eframe::App for LanvoxApp {
             crate::notifications::shutdown();
         }
     }
+    /// Runs before every frame and also while the window is hidden in the tray, so
+    /// connections, calls and alerts keep working there.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.tick(ctx);
+        self.update_desktop_shell(frame);
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.tick(&ctx);
         let scope = self.notification_scope();
         ui.push_id(scope, |ui| ui::root(self, ui));
         self.screenshot_step(&ctx);

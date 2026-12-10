@@ -43,6 +43,60 @@ pub enum SourceId {
     Window(u32),
 }
 
+/// Whether a shared window can be seen right now. Screens are always visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceState {
+    Visible,
+    /// Minimized windows produce no new pictures; viewers keep the last one.
+    Minimized,
+    /// The application excludes itself from capture; viewers see black.
+    Protected,
+    Closed,
+}
+
+impl SourceState {
+    /// What the person sharing should know, if anything.
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Visible => None,
+            Self::Minimized => Some(
+                "A janela compartilhada está minimizada. Os participantes veem a última imagem até você restaurá-la.",
+            ),
+            Self::Protected => Some(
+                "Este aplicativo bloqueia a captura. Os participantes podem ver uma imagem preta.",
+            ),
+            Self::Closed => Some("A janela compartilhada foi fechada."),
+        }
+    }
+}
+
+/// Checks a window without touching the capture; cheap enough for every frame.
+pub fn source_state(id: SourceId) -> SourceState {
+    #[cfg(windows)]
+    if let SourceId::Window(raw) = id {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, IsIconic, IsWindow, WDA_NONE,
+        };
+        // Handles are listed as `u32`; Windows keeps them sign-extended 32-bit values.
+        let window = raw as i32 as isize as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            if IsWindow(window) == 0 {
+                return SourceState::Closed;
+            }
+            if IsIconic(window) != 0 {
+                return SourceState::Minimized;
+            }
+            let mut affinity = WDA_NONE;
+            if GetWindowDisplayAffinity(window, &mut affinity) != 0 && affinity != WDA_NONE {
+                return SourceState::Protected;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = id;
+    SourceState::Visible
+}
+
 #[derive(Clone)]
 pub struct ShareSource {
     pub id: SourceId,
@@ -544,6 +598,7 @@ pub struct ScreenShare {
     stop: Arc<AtomicBool>,
     pub stats: Arc<Mutex<ShareStats>>,
     pub source_name: String,
+    pub source: SourceId,
     pub settings: StreamSettings,
     _audio: Option<super::loopback::Loopback>,
 }
@@ -1389,6 +1444,7 @@ impl ScreenShare {
             stop,
             stats,
             source_name: source.name.clone(),
+            source: source.id,
             settings,
             _audio: audio,
         }
@@ -1398,6 +1454,21 @@ impl ScreenShare {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screens_are_always_visible_and_gone_windows_are_closed() {
+        assert_eq!(source_state(SourceId::Monitor(0)), SourceState::Visible);
+        assert_eq!(SourceState::Visible.warning(), None);
+        #[cfg(windows)]
+        assert_eq!(source_state(SourceId::Window(0)), SourceState::Closed);
+        for state in [
+            SourceState::Minimized,
+            SourceState::Protected,
+            SourceState::Closed,
+        ] {
+            assert!(state.warning().is_some());
+        }
+    }
 
     #[test]
     fn latest_frame_keeps_only_the_newest_picture() {

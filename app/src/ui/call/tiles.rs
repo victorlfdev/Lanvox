@@ -81,10 +81,16 @@ pub(super) fn tiles(app: &mut LanvoxApp, ui: &mut egui::Ui, channel: ChannelId, 
     let ctx = ui.ctx().clone();
     let Some(view) = &app.view else { return };
     let people = view.in_voice(channel);
+    let shows_camera =
+        |id: &UserId| view.voice.get(id).is_some_and(|v| v.camera) && app.camera_visible(*id);
+    let streaming = |id: &UserId| view.voice.get(id).is_some_and(|v| v.streaming);
+    let any_video = people.iter().any(|id| shows_camera(id) || streaming(id));
     let mut items: Vec<TileKind> = Vec::new();
     for id in &people {
-        items.push(TileKind::Person(*id));
-        if view.voice.get(id).map(|v| v.streaming).unwrap_or(false) {
+        if person_in_grid(app.settings.show_non_video, any_video, shows_camera(id)) {
+            items.push(TileKind::Person(*id));
+        }
+        if streaming(id) {
             items.push(TileKind::Stream(*id));
         }
     }
@@ -158,6 +164,12 @@ pub(super) fn tiles(app: &mut LanvoxApp, ui: &mut egui::Ui, channel: ChannelId, 
     }
 }
 
+/// With "hide people without video", only tiles that show a picture remain, and only
+/// while someone shows one: an audio-only call keeps everyone.
+fn person_in_grid(show_non_video: bool, any_video: bool, shows_camera: bool) -> bool {
+    show_non_video || !any_video || shows_camera
+}
+
 pub(super) fn person_tile(
     app: &mut LanvoxApp,
     ui: &mut egui::Ui,
@@ -171,20 +183,21 @@ pub(super) fn person_tile(
     let avatar_color = view.user_color(id);
     let color = color32(avatar_color);
     let state = view.voice.get(&id).cloned().unwrap_or_default();
+    let camera_on = state.camera && app.camera_visible(id);
     let speaking = view.speaking.contains(&id)
         || (id == me && app.audio_shared.speaking.load(Ordering::Relaxed));
     let resp = ui.interact(rect, ui.scope_id().with(("tile", id)), Sense::click());
     let key = (id, StreamKind::Camera);
     let selected = app.focused == Some(key);
     resp.widget_info(|| {
-        let label = if state.camera {
+        let label = if camera_on {
             format!("Destacar câmera de {name}")
         } else {
             format!("{}{}", name, if speaking { " falando" } else { "" })
         };
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
-    if state.camera && resp.clicked() {
+    if camera_on && resp.clicked() {
         app.focus_video(key);
     }
     if resp.gained_focus() {
@@ -198,7 +211,7 @@ pub(super) fn person_tile(
             .gamma_multiply(0.55)
             .lerp_to_gamma(theme::color(theme::TILE_BG), 0.35),
     );
-    let tex = if state.camera {
+    let tex = if camera_on {
         app.texture_for(ctx, key)
     } else {
         None
@@ -260,7 +273,7 @@ pub(super) fn person_tile(
             egui::StrokeKind::Inside,
         );
     }
-    if selected || (state.camera && resp.hovered()) {
+    if selected || (camera_on && resp.hovered()) {
         painter.rect_stroke(
             rect.shrink(1.0),
             8.0,
@@ -376,6 +389,15 @@ pub fn person_audio_controls(app: &mut LanvoxApp, ui: &mut egui::Ui, id: UserId,
     if ui.input(|i| i.pointer.any_released()) {
         app.save_preferences();
     }
+    ui.separator();
+    let mut hidden = !app.camera_visible(id);
+    if ui
+        .checkbox(&mut hidden, "Ocultar câmera")
+        .on_hover_text("Só neste dispositivo, até você sair do Lanvox.")
+        .changed()
+    {
+        app.set_camera_hidden(id, hidden);
+    }
 }
 
 /// A tile for someone's screen share, with viewing and focus controls.
@@ -463,6 +485,26 @@ pub(super) fn stream_tile(
             FontId::proportional(13.0),
             Color32::WHITE,
         );
+    }
+    if owner == me {
+        if let Some(warning) = app.share_warning() {
+            let galley = painter.layout(
+                warning.to_owned(),
+                FontId::proportional(12.0),
+                Color32::WHITE,
+                (rect.width() - 24.0).max(40.0),
+            );
+            let band = Rect::from_min_max(
+                pos2(rect.left(), rect.bottom() - galley.size().y - 16.0),
+                rect.right_bottom(),
+            );
+            painter.rect_filled(band, 0.0, Color32::from_black_alpha(190));
+            painter.galley(
+                pos2(band.left() + 12.0, band.top() + 8.0),
+                galley,
+                Color32::WHITE,
+            );
+        }
     }
     let live = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), vec2(58.0, 18.0));
     painter.rect_filled(live, 4.0, theme::RED);
@@ -654,5 +696,18 @@ mod tests {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::person_in_grid;
+
+    #[test]
+    fn hiding_people_without_video_never_empties_an_audio_call() {
+        assert!(person_in_grid(true, true, false));
+        assert!(!person_in_grid(false, true, false));
+        assert!(person_in_grid(false, true, true));
+        assert!(person_in_grid(false, false, false));
     }
 }

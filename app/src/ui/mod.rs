@@ -86,7 +86,7 @@ fn update_banner(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                         };
                         if ui.button(label).clicked() {
                             match updater::launch_installer() {
-                                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                Ok(()) => crate::desktop_shell::quit(&ctx),
                                 Err(error) => app.notify(error),
                             }
                         }
@@ -309,6 +309,9 @@ fn help(app: &LanvoxApp, ctx: &egui::Context) {
                 .show(ui, |ui| {
                     for (key, action) in [
                         ("Ctrl+K", "Encontrar conversa ou canal"),
+                        ("Ctrl+F", "Buscar na conversa"),
+                        ("Ctrl+P", "Abrir mensagens fixadas"),
+                        ("Ctrl+U", "Mostrar ou ocultar participantes"),
                         ("Enter / Shift+Enter", "Enviar / nova linha"),
                         ("↑ no campo vazio", "Editar a última mensagem"),
                         ("Ctrl+Enter / Esc", "Salvar / cancelar edição"),

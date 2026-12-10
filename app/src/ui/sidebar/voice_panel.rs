@@ -213,22 +213,39 @@ pub(super) fn voice_panel(
         )
         .clicked()
         {
-            app.toggle_camera(ctx);
+            app.request_camera(ctx);
         }
         let live = app.share.is_some();
         let label = if live {
-            "Parar transmissão"
+            "Transmissão: trocar fonte ou parar"
         } else {
             "Compartilhar sua tela"
         };
-        if wide_button(&mut cols[1], Icon::Screen, label, live).clicked() {
-            if live {
-                app.stop_share();
-            } else {
-                app.open_share_picker();
-            }
+        let screen = wide_button(&mut cols[1], Icon::Screen, label, live);
+        if live {
+            crate::ui::call::live_share_menu(app, &screen);
+        } else if screen.clicked() {
+            app.open_share_picker();
         }
     });
+    if app.audio.is_some() && app.audio_shared.input_silent.load(Ordering::Relaxed) {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "O microfone não está enviando som. Confira se ele está silenciado no Windows ou escolha outro em Configurações › Voz.",
+            )
+            .small()
+            .color(theme::color(theme::YELLOW)),
+        );
+    }
+    if let Some(warning) = app.share_warning() {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(warning)
+                .small()
+                .color(theme::color(theme::YELLOW)),
+        );
+    }
 }
 
 pub(super) fn wide_button(

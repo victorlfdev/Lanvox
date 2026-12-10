@@ -333,14 +333,6 @@ pub(super) fn composer(app: &mut LanvoxApp, ui: &mut egui::Ui, ch: &Channel) {
             );
         } else if !typing.is_empty() {
             ui.label(RichText::new(format!("{} digitando…", typing.join(", "))).small());
-        } else {
-            ui.label(
-                RichText::new(
-                    "Enter envia · Shift+Enter quebra a linha · botão direito abre ações",
-                )
-                .size(11.0)
-                .color(theme::TEXT_MUTED),
-            );
         }
     });
     if changed {

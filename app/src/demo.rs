@@ -284,6 +284,12 @@ pub fn fill(app: &mut LanvoxApp) {
             app.selected = None;
         }
         "settings" => app.modal = crate::app::Modal::Settings(crate::app::SettingsTab::Account),
+        "notifications-settings" => {
+            app.modal = crate::app::Modal::Settings(crate::app::SettingsTab::Notifications)
+        }
+        "startup-settings" => {
+            app.modal = crate::app::Modal::Settings(crate::app::SettingsTab::Startup)
+        }
         "appearance" => {
             app.modal = crate::app::Modal::Settings(crate::app::SettingsTab::Appearance)
         }

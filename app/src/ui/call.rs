@@ -40,6 +40,31 @@ pub fn unread_badge(count: u32) -> Option<String> {
     }
 }
 
+/// Options of a running screen share, opened from its button.
+pub fn live_share_menu(app: &mut LanvoxApp, button: &egui::Response) {
+    egui::Popup::menu(button).show(|ui| {
+        if let Some(share) = &app.share {
+            ui.label(
+                egui::RichText::new(format!("Transmitindo {}", share.source_name))
+                    .small()
+                    .color(theme::color(theme::TEXT_MUTED)),
+            );
+        }
+        if ui
+            .button("Trocar fonte…")
+            .on_hover_text("Quem está assistindo continua conectado à transmissão.")
+            .clicked()
+        {
+            app.open_share_picker();
+            ui.close();
+        }
+        if ui.button("Parar transmissão").clicked() {
+            app.stop_share();
+            ui.close();
+        }
+    });
+}
+
 /// Width of the call chat side panel for the space available; keeps the stage usable at small sizes.
 fn chat_panel_width(available: f32) -> f32 {
     (available * 0.38).clamp(240.0, 340.0)
@@ -91,16 +116,27 @@ pub fn show(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                             .strong()
                             .color(theme::TEXT_BRIGHT),
                     );
-                    let n = app
+                    let (n, names) = app
                         .view
                         .as_ref()
-                        .map(|v| v.in_voice(channel).len())
-                        .unwrap_or(0);
+                        .map(|view| {
+                            let members = view.in_voice(channel);
+                            let names = members
+                                .iter()
+                                .take(4)
+                                .map(|id| view.user_name(*id))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            (members.len(), names)
+                        })
+                        .unwrap_or_default();
                     ui.label(
                         RichText::new(if n == 0 {
                             "Ainda não há ninguém aqui.".to_string()
+                        } else if n > 4 {
+                            format!("{names} e mais {} na chamada", n - 4)
                         } else {
-                            format!("{n} na chamada")
+                            format!("Na chamada · {names}")
                         })
                         .color(theme::TEXT_MUTED),
                     );

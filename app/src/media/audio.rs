@@ -113,6 +113,12 @@ pub struct AudioShared {
     pub input_gain: AtomicU32,
     device_fault: AtomicBool,
     pub processor: Arc<super::processing::AudioProcessor>,
+    /// Push-to-talk keeps transmitting this long after the key is released.
+    ptt_release_ms: AtomicU32,
+    /// Grows while speech is detected with the microphone muted (not deafened).
+    pub speaking_muted_frames: AtomicU32,
+    /// The microphone delivers only digital silence: muted by Windows or broken.
+    pub input_silent: AtomicBool,
 }
 
 /// Windowed-sinc resampler (Kaiser-like Blackman window, 8 zero crossings per
@@ -176,6 +182,41 @@ struct CaptureState {
     smart: SmartVad,
     encoder: VoiceEncoder,
     started: Instant,
+    silence: SilenceWatch,
+    /// Any non-zero sample arrived from the device during the current frame.
+    raw_signal: bool,
+}
+
+/// Detects a microphone that delivers nothing but exact zeros. Some virtual
+/// microphones send zeros between words, so a device that has worked needs a
+/// long silence before it is reported.
+#[derive(Debug, Default)]
+pub(crate) struct SilenceWatch {
+    heard: bool,
+    silent_frames: u32,
+}
+
+impl SilenceWatch {
+    /// 8 s without a single sample since the device opened.
+    const NEVER_HEARD_FRAMES: u32 = 8_000 / 20;
+    /// 60 s of exact zeros after the device worked.
+    const WENT_SILENT_FRAMES: u32 = 60_000 / 20;
+
+    /// Feeds one 20 ms frame; returns whether the device should be reported as silent.
+    pub(crate) fn frame(&mut self, signal: bool) -> bool {
+        if signal {
+            self.heard = true;
+            self.silent_frames = 0;
+            return false;
+        }
+        self.silent_frames = self.silent_frames.saturating_add(1);
+        let limit = if self.heard {
+            Self::WENT_SILENT_FRAMES
+        } else {
+            Self::NEVER_HEARD_FRAMES
+        };
+        self.silent_frames >= limit
+    }
 }
 
 /// Resamples the mixer's RATE output to the device rate.

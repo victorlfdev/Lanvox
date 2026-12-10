@@ -4,6 +4,7 @@ impl CaptureState {
     pub(super) fn feed(&mut self, mono: impl Iterator<Item = f32>) {
         let gain = f32_load(&self.shared.input_gain);
         for s in mono {
+            self.raw_signal |= s != 0.0;
             let s = s * gain;
             let frame = &mut self.frame;
             self.resampler.push([s], |v| frame.push(v[0]));
@@ -43,7 +44,7 @@ impl CaptureState {
         };
         let active = if push_to_talk {
             if sh.ptt_held() {
-                self.ptt_release = PTT_RELEASE_DELAY_MS.div_ceil(20);
+                self.ptt_release = sh.ptt_release_frames();
                 true
             } else if self.ptt_release > 0 {
                 self.ptt_release -= 1;
@@ -66,6 +67,16 @@ impl CaptureState {
         };
         let silenced = sh.muted.load(Ordering::Relaxed) || sh.deafened.load(Ordering::Relaxed);
         let speaking = active && !silenced;
+        // Speech with the microphone muted (push-to-talk needs the key, so it never counts).
+        if active
+            && !push_to_talk
+            && sh.muted.load(Ordering::Relaxed)
+            && !sh.deafened.load(Ordering::Relaxed)
+        {
+            sh.speaking_muted_frames.fetch_add(1, Ordering::Relaxed);
+        }
+        let silent = self.silence.frame(std::mem::take(&mut self.raw_signal));
+        sh.input_silent.store(silent, Ordering::Relaxed);
 
         let pcm: Vec<i16> = self
             .frame
@@ -140,7 +151,10 @@ pub(super) fn build_input(
         smart: SmartVad::new(),
         encoder: VoiceEncoder::new()?,
         started: Instant::now(),
+        silence: SilenceWatch::default(),
+        raw_signal: false,
     };
+    st.shared.input_silent.store(false, Ordering::Relaxed);
     let err = move |e| {
         fault_shared.device_fault.store(true, Ordering::Relaxed);
         *fault_shared.error.lock() = Some(format!(

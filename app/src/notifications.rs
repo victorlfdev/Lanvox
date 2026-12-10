@@ -15,8 +15,30 @@ pub enum DesktopAction {
     OpenInvite(String),
     ToggleMute,
     ToggleDeafen,
+    LeaveVoice,
     Settings,
     Exit,
+}
+
+/// Voice items shown in the tray menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrayVoice {
+    pub connected: bool,
+    pub muted: bool,
+    pub deafened: bool,
+}
+
+/// Replaces the tray icon (an `HICON` the caller keeps alive until the next call), its
+/// tooltip and the voice items of its menu.
+#[cfg(windows)]
+pub fn set_tray(icon: isize, tooltip: &str, voice: TrayVoice) {
+    native::set_tray(icon, tooltip, voice);
+}
+
+/// Delivers an action from another native surface, such as the taskbar thumbnail buttons.
+#[cfg(windows)]
+pub fn dispatch(action: DesktopAction) {
+    native::send(action);
 }
 
 #[cfg(windows)]
@@ -229,6 +251,15 @@ mod native {
     static PENDING: Mutex<VecDeque<PendingNotification>> = Mutex::new(VecDeque::new());
     static ACTIVE: Mutex<Option<(std::time::Instant, Option<MessageTarget>)>> = Mutex::new(None);
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
+    static TRAY_ICON: AtomicIsize = AtomicIsize::new(0);
+    static TRAY: Mutex<(String, super::TrayVoice)> = Mutex::new((
+        String::new(),
+        super::TrayVoice {
+            connected: false,
+            muted: false,
+            deafened: false,
+        },
+    ));
     const CALLBACK: u32 = WM_APP + 41;
     const OPEN: u32 = WM_APP + 43;
     const INVITE_COPY_DATA: usize = 0x48445534;
@@ -378,14 +409,13 @@ mod native {
                     WM_RBUTTONUP => unsafe {
                         let menu = CreatePopupMenu();
                         if !menu.is_null() {
-                            for (id, text) in [
-                                (1, "Abrir Lanvox"),
-                                (2, "Ativar/desativar microfone"),
-                                (3, "Ativar/desativar áudio"),
-                                (4, "Configurações"),
-                                (5, "Sair"),
-                            ] {
-                                AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
+                            let voice = TRAY.lock().map(|tray| tray.1).unwrap_or_default();
+                            for (id, text, flags) in tray_menu(voice) {
+                                if id == 0 {
+                                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                                } else {
+                                    AppendMenuW(menu, MF_STRING | flags, id, wide(text).as_ptr());
+                                }
                             }
                             let mut point = POINT::default();
                             GetCursorPos(&mut point);
@@ -406,6 +436,7 @@ mod native {
                                 3 => send(DesktopAction::ToggleDeafen),
                                 4 => send(DesktopAction::Settings),
                                 5 => send(DesktopAction::Exit),
+                                6 => send(DesktopAction::LeaveVoice),
                                 _ => {}
                             }
                         }
@@ -436,6 +467,16 @@ mod native {
                     copy_text(&mut data.szInfo, &body);
                     unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
                 }
+                0
+            }
+            _ if message == taskbar_created() => {
+                // Explorer restarted: the notification area forgot the icon.
+                let mut data = icon_data(window);
+                data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+                data.uCallbackMessage = CALLBACK;
+                data.hIcon = current_icon();
+                copy_text(&mut data.szTip, &current_tip());
+                unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
                 0
             }
             WM_DESTROY => {
@@ -490,8 +531,8 @@ mod native {
                 let mut data = icon_data(window);
                 data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
                 data.uCallbackMessage = CALLBACK;
-                data.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
-                copy_text(&mut data.szTip, "Lanvox — conversar na sua rede");
+                data.hIcon = current_icon();
+                copy_text(&mut data.szTip, &current_tip());
                 Shell_NotifyIconW(NIM_ADD, &data);
                 SetTimer(window, 1, 1000, None);
                 let mut message = MSG::default();
@@ -511,6 +552,77 @@ mod native {
                 SendMessageW(window as HWND, WM_CLOSE, 0, 0);
             }
         }
+    }
+
+    /// Menu entries as (command, text, flags); command 0 is a separator.
+    fn tray_menu(voice: super::TrayVoice) -> Vec<(usize, &'static str, u32)> {
+        let checked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        let mut items = vec![(1, "Abrir Lanvox", MF_DEFAULT)];
+        if voice.connected {
+            items.extend([
+                (0, "", 0),
+                (2, "Microfone desativado", checked(voice.muted)),
+                (3, "Áudio desativado", checked(voice.deafened)),
+                (6, "Sair da voz", 0),
+            ]);
+        }
+        items.extend([
+            (0, "", 0),
+            (4, "Configurações", 0),
+            (5, "Sair do Lanvox", 0),
+        ]);
+        items
+    }
+
+    fn taskbar_created() -> u32 {
+        static MESSAGE: OnceLock<u32> = OnceLock::new();
+        *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) })
+    }
+
+    fn current_icon() -> HICON {
+        let icon = TRAY_ICON.load(Ordering::SeqCst);
+        if icon != 0 {
+            return icon as HICON;
+        }
+        unsafe {
+            let custom = LoadImageW(
+                GetModuleHandleW(std::ptr::null()),
+                1usize as _,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_DEFAULTCOLOR,
+            );
+            if custom.is_null() {
+                LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
+            } else {
+                custom as HICON
+            }
+        }
+    }
+
+    fn current_tip() -> String {
+        TRAY.lock()
+            .ok()
+            .map(|tray| tray.0.clone())
+            .filter(|tip| !tip.is_empty())
+            .unwrap_or_else(|| "Lanvox".into())
+    }
+
+    pub(super) fn set_tray(icon: isize, tooltip: &str, voice: super::TrayVoice) {
+        if let Ok(mut tray) = TRAY.lock() {
+            *tray = (tooltip.to_owned(), voice);
+        }
+        TRAY_ICON.store(icon, Ordering::SeqCst);
+        let window = WINDOW.load(Ordering::SeqCst);
+        if window == 0 {
+            return;
+        }
+        let mut data = icon_data(window as HWND);
+        data.uFlags = NIF_ICON | NIF_TIP;
+        data.hIcon = current_icon();
+        copy_text(&mut data.szTip, tooltip);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 
     pub(super) fn notify(title: &str, body: &str) {

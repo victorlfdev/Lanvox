@@ -227,24 +227,14 @@ pub(super) fn home_list(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                 .unwrap_or_default()
         })
         .unwrap_or_default();
+    if calls.is_empty() {
+        return;
+    }
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         ui.add_space(4.0);
         widgets::section_label(ui, "Sua chamada");
     });
-    if calls.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Você não está em uma chamada ou sala de voz.")
-                        .size(12.5)
-                        .color(theme::color(theme::TEXT_FAINT)),
-                )
-                .wrap(),
-            );
-        });
-    }
     for (id, guild, name) in calls {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
         resp.widget_info(|| {

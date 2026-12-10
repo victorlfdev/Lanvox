@@ -26,6 +26,49 @@ impl LanvoxApp {
         }
     }
 
+    /// The camera button: shows a preview first unless the person turned that off.
+    pub fn request_camera(&mut self, ctx: &egui::Context) {
+        if self.camera.is_none() && self.settings.camera_preview_first && self.client.is_some() {
+            if self.camera_preview.is_none() {
+                self.camera_preview = Some(CameraSession::start_configured(
+                    self.settings.camera_index,
+                    None,
+                    self.pictures.clone(),
+                    self.me(),
+                    ctx.clone(),
+                    self.settings.camera.normalized(),
+                ));
+            }
+            self.modal = Modal::CameraPreview;
+            return;
+        }
+        self.toggle_camera(ctx);
+    }
+
+    /// Hides or shows someone's camera on this device only. Their stream keeps arriving,
+    /// so showing it again is immediate.
+    pub fn set_camera_hidden(&mut self, user: UserId, hidden: bool) {
+        if hidden {
+            self.hidden_cameras.insert(user);
+            let key = (user, StreamKind::Camera);
+            if self.focused == Some(key) || self.popout == Some(key) {
+                self.close_video_views(key);
+            }
+        } else {
+            self.hidden_cameras.remove(&user);
+        }
+    }
+
+    pub fn camera_visible(&self, user: UserId) -> bool {
+        !self.hidden_cameras.contains(&user)
+    }
+
+    /// Why the window being shared cannot be seen right now, for the person sharing it.
+    pub fn share_warning(&self) -> Option<&'static str> {
+        let share = self.share.as_ref()?;
+        crate::media::screen::source_state(share.source).warning()
+    }
+
     pub fn toggle_camera(&mut self, ctx: &egui::Context) {
         let me = self.me();
         if self.camera.take().is_some() {
@@ -89,11 +132,20 @@ impl LanvoxApp {
             return;
         };
         let me = self.me();
-        self.stop_share();
+        // Changing what is shared keeps the stream and the people watching it: the host
+        // replaces the stream description and the new capture starts with a keyframe.
+        let switching = self.share.is_some() && self.client.is_some();
+        if switching {
+            self.share = None;
+        } else {
+            self.stop_share();
+        }
         let st = self.settings.stream;
         let (w, h) = st.dimensions(source.width, source.height);
         if let Some(client) = &self.client {
-            client.keyframes.screen_viewers.store(0, Ordering::Relaxed);
+            if !switching {
+                client.keyframes.screen_viewers.store(0, Ordering::Relaxed);
+            }
             client.send(ClientMsg::StartStream(StreamInfo {
                 owner: me,
                 kind: StreamKind::Screen,
@@ -128,6 +180,9 @@ impl LanvoxApp {
     /// Start receiving every screen share in the call I am in, without any click. Streams the
     /// user closed on purpose stay closed until the sharer starts a new one.
     pub fn auto_watch_streams(&mut self) {
+        if !self.settings.auto_watch_screens {
+            return;
+        }
         if self.leaving_voice || self.joining_voice() {
             return;
         }

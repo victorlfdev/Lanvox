@@ -72,6 +72,42 @@ pub fn show(app: &mut LanvoxApp, ui: &mut egui::Ui) {
     for row in &mut rows {
         row.avatar = app.avatar_texture(ui.ctx(), row.id);
     }
+    if tab <= 1 && ui.available_width() >= 960.0 {
+        let width = (ui.available_width() * 0.26).min(416.0);
+        egui::Panel::right("friends-activity")
+            .exact_size(width)
+            .frame(
+                Frame::new()
+                    .fill(theme::color(theme::CHAT))
+                    .inner_margin(18),
+            )
+            .show(ui, |ui| {
+                ui.heading("Ativo agora");
+                ui.add_space(12.0);
+                let mut active = rows
+                    .iter()
+                    .filter(|r| r.status == FriendStatus::Friend && r.in_call)
+                    .peekable();
+                if active.peek().is_none() {
+                    ui.weak("Nenhum amigo em chamada agora.");
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for person in active {
+                        Frame::new()
+                            .fill(theme::color(theme::INPUT))
+                            .corner_radius(10)
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                if ui.selectable_label(false, &person.name).clicked() {
+                                    app.open_profile(person.id);
+                                }
+                                ui.weak("Em chamada");
+                            });
+                    }
+                });
+            });
+    }
     let filter = app.friend_filter.to_lowercase();
     rows.retain(|r| {
         (filter.is_empty() || r.name.to_lowercase().contains(&filter))
@@ -103,23 +139,11 @@ pub fn show(app: &mut LanvoxApp, ui: &mut egui::Ui) {
         .auto_shrink(false)
         .show(ui, |ui| {
             Frame::new()
-                .inner_margin(Margin::symmetric(24, 20))
+                .inner_margin(Margin::symmetric(20, 12))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Amigos")
-                                .size(24.0)
-                                .strong()
-                                .color(theme::color(theme::TEXT_BRIGHT)),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Sair do host").clicked() {
-                                disconnect = true;
-                            }
-                        });
-                    });
-                    ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
+                        ui.strong("Amigos");
+                        ui.separator();
                         for (value, label) in [
                             (0, "Disponíveis"),
                             (1, "Todos"),
@@ -129,15 +153,7 @@ pub fn show(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                         ] {
                             ui.selectable_value(&mut tab, value, label);
                         }
-                    });
-                    ui.add_space(10.0);
-                    if tab <= 3 { ui.horizontal_wrapped(|ui| {
-                        let filter_w = 220.0_f32.min(ui.available_width());
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.friend_filter)
-                                .hint_text("Buscar amigos")
-                                .desired_width(filter_w),
-                        );
+                        ui.menu_button("Mais opções", |ui| {
                         if tab <= 1 && ui
                             .selectable_label(group_mode, "Chamada em grupo")
                             .clicked()
@@ -153,7 +169,18 @@ pub fn show(app: &mut LanvoxApp, ui: &mut egui::Ui) {
                         if tab <= 1 && ui.button("Convites e comunidade").clicked() {
                             app.open_guild_settings(app.guild, 0);
                         }
-                    }); }
+                            if ui.button("Sair do host").clicked() {
+                                disconnect = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    if tab <= 3 {
+                        ui.add(egui::TextEdit::singleline(&mut app.friend_filter)
+                            .hint_text("Buscar amigos")
+                            .margin(Margin::symmetric(12, 8))
+                            .desired_width(f32::INFINITY));
+                    }
                     ui.add_space(12.0);
 
                     if tab == 4 {

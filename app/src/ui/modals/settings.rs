@@ -12,27 +12,55 @@ pub(super) fn settings(app: &mut LanvoxApp, ctx: &egui::Context, tab: SettingsTa
             )
             .secondary("Fechar"),
         |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (target, label) in [
-                    (SettingsTab::Account, "Minha conta"),
-                    (SettingsTab::Appearance, "Aparência"),
-                    (SettingsTab::Voice, "Voz e áudio"),
-                    (SettingsTab::Video, "Câmera"),
-                    (SettingsTab::Streaming, "Compartilhamento de tela"),
-                ] {
-                    if ui.selectable_label(tab == target, label).clicked() {
-                        new_tab = target;
-                    }
-                }
-            });
-            ui.separator();
-            ui.push_id(format!("settings-{tab:?}"), |ui| match tab {
-                SettingsTab::Account => account_tab(app, ui),
-                SettingsTab::Appearance => appearance_tab(app, ui),
-                SettingsTab::Voice => voice_tab(app, ui),
-                SettingsTab::Video => video_tab(app, ui),
-                SettingsTab::Streaming => streaming_tab(app, ui),
-            });
+            let tabs = [
+                (SettingsTab::Account, "Minha conta"),
+                (SettingsTab::Appearance, "Aparência"),
+                (SettingsTab::Notifications, "Notificações"),
+                (SettingsTab::Voice, "Voz e áudio"),
+                (SettingsTab::Video, "Câmera"),
+                (SettingsTab::Streaming, "Compartilhamento de tela"),
+                (SettingsTab::Startup, "Inicialização"),
+            ];
+            if ui.available_width() >= 740.0 {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(185.0, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(185.0);
+                            for (target, label) in tabs {
+                                if ui
+                                    .add_sized(
+                                        [185.0, 32.0],
+                                        egui::Button::new(label).selected(tab == target),
+                                    )
+                                    .clicked()
+                                {
+                                    new_tab = target;
+                                }
+                            }
+                        },
+                    );
+                    ui.separator();
+                    ui.vertical(|ui| settings_page(app, ui, tab));
+                });
+            } else {
+                egui::ComboBox::from_id_salt("settings-navigation")
+                    .selected_text(
+                        tabs.iter()
+                            .find(|(target, _)| *target == tab)
+                            .map(|(_, label)| *label)
+                            .unwrap_or("Preferências"),
+                    )
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (target, label) in tabs {
+                            ui.selectable_value(&mut new_tab, target, label);
+                        }
+                    });
+                ui.separator();
+                settings_page(app, ui, tab);
+            }
         },
     );
     if result.cancelled() || new_tab != tab {
@@ -54,6 +82,119 @@ pub(super) fn settings(app: &mut LanvoxApp, ctx: &egui::Context, tab: SettingsTa
         } else {
             Modal::Settings(new_tab)
         };
+    }
+}
+
+fn settings_page(app: &mut LanvoxApp, ui: &mut egui::Ui, tab: SettingsTab) {
+    ui.push_id(format!("settings-{tab:?}"), |ui| match tab {
+        SettingsTab::Account => account_tab(app, ui),
+        SettingsTab::Appearance => appearance_tab(app, ui),
+        SettingsTab::Notifications => notifications_tab(app, ui),
+        SettingsTab::Startup => startup_tab(app, ui),
+        SettingsTab::Voice => voice_tab(app, ui),
+        SettingsTab::Video => video_tab(app, ui),
+        SettingsTab::Streaming => streaming_tab(app, ui),
+    });
+}
+
+fn notifications_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
+    ui.heading("Notificações");
+    ui.label("Escolha quando receber alertas e o que aparece neles neste dispositivo.");
+    ui.add_space(12.0);
+    ui.checkbox(&mut app.settings.notifications, "Notificações do sistema");
+    ui.checkbox(
+        &mut app.settings.do_not_disturb,
+        "Pausar notificações neste dispositivo",
+    )
+    .on_hover_text(
+        "Não altera sua presença nos servidores. Para mudar sua presença, abra seu perfil.",
+    );
+    ui.add_enabled_ui(
+        app.settings.notifications && !app.settings.do_not_disturb,
+        |ui| {
+            ui.checkbox(
+                &mut app.settings.notification_preview,
+                "Mostrar conteúdo nas notificações",
+            );
+        },
+    );
+    #[cfg(windows)]
+    ui.checkbox(
+        &mut app.settings.taskbar_badge,
+        "Mostrar contador de não lidas na barra de tarefas",
+    )
+    .on_hover_text(
+        "Conta as mensagens dos destinos configurados para avisar sobre todas as mensagens.",
+    );
+    ui.add_space(12.0);
+    ui.label(RichText::new("Presença").strong());
+    let mut away = app.settings.auto_away_minutes > 0;
+    if ui
+        .checkbox(&mut away, "Ficar ausente quando o computador estiver inativo")
+        .on_hover_text(
+            "Muda de Online para Ausente sem atividade no teclado e no mouse e volta quando você retorna. Uma presença escolhida por você não é alterada.",
+        )
+        .changed()
+    {
+        app.settings.auto_away_minutes = if away { 10 } else { 0 };
+    }
+    if away {
+        ui.horizontal(|ui| {
+            ui.label("Após");
+            ui.add(
+                egui::DragValue::new(&mut app.settings.auto_away_minutes)
+                    .range(1..=120)
+                    .suffix(" min"),
+            );
+            ui.label("sem atividade");
+        });
+    }
+    ui.add_space(12.0);
+    ui.label("As preferências de cada conversa continuam sendo configuradas no próprio destino.");
+}
+
+fn startup_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
+    ui.heading("Inicialização e conexão");
+    ui.add_space(12.0);
+    if ui
+        .checkbox(
+            &mut app.settings.auto_reconnect,
+            "Reconectar automaticamente",
+        )
+        .changed()
+        && !app.settings.auto_reconnect
+        && app.reconnect_at.is_some()
+    {
+        app.cancel_connection();
+    }
+    startup_preferences(app, ui);
+    window_preferences(app, ui);
+}
+
+fn window_preferences(app: &mut LanvoxApp, ui: &mut egui::Ui) {
+    if !crate::desktop_shell::HAS_TRAY {
+        return;
+    }
+    ui.add_space(12.0);
+    ui.label(RichText::new("Janela").strong());
+    ui.checkbox(
+        &mut app.settings.close_to_tray,
+        "Manter o Lanvox na área de notificação ao fechar a janela",
+    )
+    .on_hover_text(
+        "Conexões, chamadas e alertas continuam ativos. Use Sair do Lanvox no menu do ícone para encerrar.",
+    );
+    #[cfg(windows)]
+    {
+        let starts_with_windows = app.windows_startup.as_ref().copied().unwrap_or(false);
+        ui.add_enabled(
+            starts_with_windows,
+            egui::Checkbox::new(
+                &mut app.settings.start_minimized,
+                "Iniciar minimizado na área de notificação",
+            ),
+        )
+        .on_disabled_hover_text("Disponível quando o Lanvox inicia com o Windows.");
     }
 }
 
@@ -134,31 +275,7 @@ pub(super) fn account_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
         if app.connected() && ui.button("Editar perfil e presença").clicked() {
             app.open_profile(app.me());
         }
-        ui.checkbox(&mut app.settings.notifications, "Notificações do sistema");
     });
-    ui.checkbox(
-        &mut app.settings.do_not_disturb,
-        "Pausar notificações neste dispositivo",
-    )
-    .on_hover_text(
-        "Não altera sua presença nos servidores. Para mudar sua presença, abra seu perfil.",
-    );
-    ui.checkbox(
-        &mut app.settings.notification_preview,
-        "Mostrar conteúdo nas notificações",
-    );
-    if ui
-        .checkbox(
-            &mut app.settings.auto_reconnect,
-            "Reconectar automaticamente",
-        )
-        .changed()
-        && !app.settings.auto_reconnect
-        && app.reconnect_at.is_some()
-    {
-        app.cancel_connection();
-    }
-    startup_preferences(app, ui);
     if let Ok(fingerprint) = crate::notifications::identity_fingerprint() {
         ui.collapsing("Identidade base deste dispositivo", |ui| {
             ui.label("Guarde uma cópia privada para recuperar sua conta em outra instalação.");
@@ -531,7 +648,7 @@ fn update_section(app: &mut LanvoxApp, ui: &mut egui::Ui) {
             };
             if ui.button(warning).clicked() {
                 match updater::launch_installer() {
-                    Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Ok(()) => crate::desktop_shell::quit(ui.ctx()),
                     Err(error) => app.notify(error),
                 }
             }
@@ -621,6 +738,10 @@ pub(super) fn local_addresses() -> Vec<String> {
 }
 
 pub(super) fn streaming_tab(app: &mut LanvoxApp, ui: &mut egui::Ui) {
+    ui.checkbox(
+        &mut app.settings.auto_watch_screens,
+        "Assistir automaticamente a novas transmissões na chamada",
+    );
     ui.checkbox(
         &mut app.settings.stream.motion_video,
         "Otimizar para movimento (H.264)",

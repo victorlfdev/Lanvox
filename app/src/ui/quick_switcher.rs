@@ -112,8 +112,17 @@ fn token_score(text: &str, token: &str) -> Option<u32> {
 pub fn rank(items: &[Item], query: &str, recents: &[String]) -> Vec<usize> {
     let recent_rank = |item: &Item| recents.iter().position(|k| *k == item.dest.key());
     let query = fold(query);
-    let tokens: Vec<&str> = query.split_whitespace().collect();
-    if tokens.is_empty() {
+    let query = query.trim();
+    let kind = match query.as_bytes().first() {
+        Some(b'#') => Some(ItemKind::Text),
+        Some(b'!') => Some(ItemKind::Voice),
+        Some(b'@') => Some(ItemKind::Conversation),
+        Some(b'*') => Some(ItemKind::Guild),
+        _ => None,
+    };
+    let words = if kind.is_some() { &query[1..] } else { query };
+    let tokens: Vec<&str> = words.split_whitespace().collect();
+    if query.is_empty() {
         let mut list: Vec<usize> = (0..items.len())
             .filter(|i| recent_rank(&items[*i]).is_some())
             .collect();
@@ -128,6 +137,9 @@ pub fn rank(items: &[Item], query: &str, recents: &[String]) -> Vec<usize> {
     }
     let mut scored: Vec<(usize, u32)> = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        if kind.is_some_and(|kind| kind != item.kind) {
+            continue;
+        }
         let label = fold(&item.label);
         let detail = fold(&item.detail);
         let mut total = 0;
@@ -391,7 +403,7 @@ pub fn show(app: &mut LanvoxApp, ctx: &egui::Context) {
                     ui.set_width(480.0);
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut query)
-                            .hint_text("Ir para canal, conversa ou comunidade...")
+                            .hint_text("# texto   ! voz   @ direta   * comunidade")
                             .desired_width(f32::INFINITY),
                     );
                     edit.request_focus();
@@ -512,6 +524,15 @@ mod tests {
             item(4, ItemKind::Conversation, "João", "Mensagem direta"),
             item(5, ItemKind::Voice, "Sala de voz", "Amigos"),
         ]
+    }
+
+    #[test]
+    fn prefixes_scope_results_before_ranking() {
+        let items = sample();
+        assert_eq!(rank(&items, "#geral", &[]), vec![1, 2]);
+        assert_eq!(rank(&items, " ! ", &[]), vec![4]);
+        assert_eq!(rank(&items, "@joao", &[]), vec![3]);
+        assert_eq!(rank(&items, "*amigos", &[]), vec![0]);
     }
 
     #[test]

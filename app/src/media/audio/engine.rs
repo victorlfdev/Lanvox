@@ -20,6 +20,12 @@ impl AudioShared {
     pub fn set_input_gain(&self, g: f32) {
         f32_store(&self.input_gain, g);
     }
+    pub fn set_ptt_release_ms(&self, ms: u32) {
+        self.ptt_release_ms.store(ms.min(2000), Ordering::Relaxed);
+    }
+    pub(super) fn ptt_release_frames(&self) -> u32 {
+        self.ptt_release_ms.load(Ordering::Relaxed).div_ceil(20)
+    }
 
     pub(super) fn ptt_held(&self) -> bool {
         if self.ptt_window.load(Ordering::Relaxed) {
@@ -49,6 +55,9 @@ impl Default for AudioShared {
             input_gain: AtomicU32::new(0),
             device_fault: AtomicBool::new(false),
             processor: crate::media::processing::AudioProcessor::new(),
+            ptt_release_ms: AtomicU32::new(PTT_RELEASE_DELAY_MS),
+            speaking_muted_frames: AtomicU32::new(0),
+            input_silent: AtomicBool::new(false),
         };
         f32_store(&s.threshold_db, VAD_THRESHOLD_DB);
         f32_store(&s.smart_margin_db, SMART_DEFAULT_MARGIN_DB);
@@ -94,6 +103,32 @@ pub fn output_device_names() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The device that should be open now: the chosen one when present, otherwise the
+/// system default. A change means Windows switched its default or the chosen device
+/// came back, and the stream should be reopened.
+fn wanted_device(host: &cpal::Host, chosen: &Option<String>, input: bool) -> Option<String> {
+    if let Some(name) = chosen {
+        let present = if input {
+            host.input_devices()
+                .ok()
+                .is_some_and(|mut it| it.any(|d| d.name().ok().as_deref() == Some(name.as_str())))
+        } else {
+            host.output_devices()
+                .ok()
+                .is_some_and(|mut it| it.any(|d| d.name().ok().as_deref() == Some(name.as_str())))
+        };
+        if present {
+            return Some(name.clone());
+        }
+    }
+    let default = if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
+    };
+    default.and_then(|d| d.name().ok())
+}
+
 impl AudioEngine {
     /// Open the microphone and speakers (named, or the system defaults).
     pub fn start(
@@ -134,6 +169,8 @@ impl AudioEngine {
                             .or_else(|| host.default_output_device()),
                         None => host.default_output_device(),
                     };
+                    let opened_in = in_dev.as_ref().and_then(|d| d.name().ok());
+                    let opened_out = out_dev.as_ref().and_then(|d| d.name().ok());
                     let in_stream = match in_dev {
                         Some(d) => match build_input(&d, shared.clone(), mixer.clone()) {
                             Ok(s) => Some(s),
@@ -170,12 +207,21 @@ impl AudioEngine {
                         last_problem = problem.clone();
                     }
                     let opened = Instant::now();
+                    let mut checked = Instant::now();
                     while !stop2.load(Ordering::SeqCst)
                         && !shared.device_fault.load(Ordering::Relaxed)
                         && !mixer.device_fault.load(Ordering::Relaxed)
                         && (problem.is_none() || opened.elapsed() < Duration::from_secs(3))
                     {
                         std::thread::sleep(Duration::from_millis(100));
+                        if checked.elapsed() >= Duration::from_secs(2) {
+                            checked = Instant::now();
+                            if wanted_device(&host, &input, true) != opened_in
+                                || wanted_device(&host, &output, false) != opened_out
+                            {
+                                break;
+                            }
+                        }
                     }
                     drop(in_stream);
                     drop(out_stream);
