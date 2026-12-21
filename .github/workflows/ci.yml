@@ -63,3 +63,40 @@ jobs:
         with:
           name: lanvox-host-linux-x64
           path: app/target/release/lanvox
+
+  desktop-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev libasound2-dev libpipewire-0.3-dev libspa-0.2-dev \
+            libdbus-1-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libegl-dev libgbm-dev libv4l-dev \
+            desktop-file-utils
+      - name: Install Rust checks
+        run: rustup component add clippy
+      - name: Lint desktop and tests
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test desktop
+        run: cargo test --locked
+      - name: Build desktop
+        run: cargo build --locked --release
+      - name: Check Linux packaging
+        run: |
+          bash -n scripts/install-linux.sh
+          sed 's|@EXEC@|/usr/bin/lanvox|' packaging/linux/io.github.victorlfdev.Lanvox.desktop > "$RUNNER_TEMP/lanvox.desktop"
+          desktop-file-validate "$RUNNER_TEMP/lanvox.desktop"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lanvox-desktop-linux-x64
+          path: |
+            app/target/release/lanvox
+            app/scripts/install-linux.sh
+            app/packaging/linux/
+            app/assets/icon.png

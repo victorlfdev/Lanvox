@@ -2,7 +2,7 @@
 //! badge, the thumbnail voice buttons, the attention flash, idle detection and sleep blocking.
 //!
 //! The decisions are plain functions so they can be tested everywhere; only `native` talks to
-//! Windows. Other platforms keep the previous behaviour.
+//! Windows. On Linux the tray is in `linux_desktop`; other platforms keep the previous behaviour.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -63,6 +63,7 @@ impl ShellState {
 }
 
 /// Text of the taskbar badge; `None` hides it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn badge_label(count: u32) -> Option<String> {
     match count {
         0 => None,
@@ -204,6 +205,8 @@ impl Shell {
         }
         #[cfg(windows)]
         self.native.show(&state);
+        #[cfg(target_os = "linux")]
+        crate::linux_desktop::show_tray(&state);
         self.shown = Some(state);
     }
 
@@ -253,8 +256,129 @@ pub fn system_idle() -> Option<Duration> {
     None
 }
 
+/// Icon pictures shared by the Windows and Linux trays: straight-alpha RGBA rows.
+#[cfg(target_os = "linux")]
+pub use picture::tray_picture;
+
+#[cfg(any(windows, target_os = "linux"))]
+mod picture {
+    use super::TrayMood;
+
+    pub type Rgba = Vec<[u8; 4]>;
+
+    pub const GREEN: [u8; 3] = [0x2F, 0xB3, 0x6B];
+    pub const AMBER: [u8; 3] = [0xE8, 0xA3, 0x2B];
+    pub const RED: [u8; 3] = [0xE0, 0x45, 0x4B];
+    pub const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
+
+    pub fn app_picture(size: i32) -> Rgba {
+        static PICTURE: std::sync::OnceLock<Option<image::RgbaImage>> = std::sync::OnceLock::new();
+        let Some(picture) = PICTURE.get_or_init(|| {
+            image::load_from_memory(include_bytes!("../assets/icon.png"))
+                .ok()
+                .map(|image| image.to_rgba8())
+        }) else {
+            return vec![[0; 4]; (size * size) as usize];
+        };
+        image::imageops::resize(
+            picture,
+            size as u32,
+            size as u32,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .pixels()
+        .map(|pixel| pixel.0)
+        .collect()
+    }
+
+    /// Paints `color` over `pixels` with `coverage`, keeping straight alpha.
+    pub fn blend(pixel: &mut [u8; 4], color: [u8; 3], coverage: f32) {
+        let a = coverage.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let dst_a = pixel[3] as f32 / 255.0;
+        let out_a = a + dst_a * (1.0 - a);
+        for channel in 0..3 {
+            let mixed = (color[channel] as f32 * a + pixel[channel] as f32 * dst_a * (1.0 - a))
+                / out_a.max(f32::EPSILON);
+            pixel[channel] = mixed.round().clamp(0.0, 255.0) as u8;
+        }
+        pixel[3] = (out_a * 255.0).round() as u8;
+    }
+
+    pub fn disc(pixels: &mut Rgba, size: i32, cx: f32, cy: f32, radius: f32, color: [u8; 3]) {
+        for y in 0..size {
+            for x in 0..size {
+                let distance =
+                    ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                blend(
+                    &mut pixels[(y * size + x) as usize],
+                    color,
+                    radius + 0.5 - distance,
+                );
+            }
+        }
+    }
+
+    /// Clears a ring around a status dot so it stays legible on any icon.
+    pub fn punch(pixels: &mut Rgba, size: i32, cx: f32, cy: f32, radius: f32) {
+        for y in 0..size {
+            for x in 0..size {
+                let distance =
+                    ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let keep = (distance - radius).clamp(0.0, 1.0);
+                let pixel = &mut pixels[(y * size + x) as usize];
+                pixel[3] = (pixel[3] as f32 * keep) as u8;
+            }
+        }
+    }
+
+    /// The app icon with the status dot of `mood`, `size` pixels square.
+    pub fn tray_picture(mood: TrayMood, size: i32) -> Rgba {
+        let mut pixels = app_picture(size);
+        let s = size as f32;
+        let (dot, color) = match mood {
+            TrayMood::Idle => (None, GREEN),
+            TrayMood::Unread => (Some((s * 0.78, s * 0.22)), RED),
+            TrayMood::Connected => (Some((s * 0.75, s * 0.75)), GREEN),
+            TrayMood::Speaking => (Some((s * 0.75, s * 0.75)), GREEN),
+            TrayMood::Muted => (Some((s * 0.75, s * 0.75)), AMBER),
+            TrayMood::Deafened => (Some((s * 0.75, s * 0.75)), RED),
+        };
+        if let Some((cx, cy)) = dot {
+            let radius = s * 0.22;
+            punch(&mut pixels, size, cx, cy, radius + s * 0.07);
+            if mood == TrayMood::Speaking {
+                disc(&mut pixels, size, cx, cy, radius + s * 0.05, WHITE);
+            }
+            disc(&mut pixels, size, cx, cy, radius, color);
+        }
+        pixels
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn status_dot_keeps_a_transparent_ring() {
+            let size = 32;
+            let mut pixels = vec![[255; 4]; size * size];
+            let s = size as f32;
+            punch(&mut pixels, size as i32, s * 0.75, s * 0.75, s * 0.29);
+            disc(&mut pixels, size as i32, s * 0.75, s * 0.75, s * 0.22, RED);
+            let ring = pixels[24 * size + 24 - (s * 0.26) as usize];
+            assert!(ring[3] < 64, "ring alpha {}", ring[3]);
+            let centre = pixels[24 * size + 24];
+            assert_eq!(&centre[..3], &RED);
+        }
+    }
+}
+
 #[cfg(windows)]
 mod native {
+    use super::picture::{blend, disc, tray_picture, Rgba, RED, WHITE};
     use super::{ShellState, TrayMood, Wakefulness};
     use crate::notifications::{DesktopAction, TrayVoice};
     use std::time::{Duration, Instant};
@@ -542,73 +666,8 @@ mod native {
 
     // ----- icon drawing -----
 
-    type Rgba = Vec<[u8; 4]>;
-
     fn small_icon_size() -> i32 {
         unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64)
-    }
-
-    fn app_picture(size: i32) -> Rgba {
-        static PICTURE: std::sync::OnceLock<Option<image::RgbaImage>> = std::sync::OnceLock::new();
-        let Some(picture) = PICTURE.get_or_init(|| {
-            image::load_from_memory(include_bytes!("../assets/icon.png"))
-                .ok()
-                .map(|image| image.to_rgba8())
-        }) else {
-            return vec![[0; 4]; (size * size) as usize];
-        };
-        image::imageops::resize(
-            picture,
-            size as u32,
-            size as u32,
-            image::imageops::FilterType::Lanczos3,
-        )
-        .pixels()
-        .map(|pixel| pixel.0)
-        .collect()
-    }
-
-    /// Paints `color` over `pixels` with `coverage`, keeping straight alpha.
-    fn blend(pixel: &mut [u8; 4], color: [u8; 3], coverage: f32) {
-        let a = coverage.clamp(0.0, 1.0);
-        if a <= 0.0 {
-            return;
-        }
-        let dst_a = pixel[3] as f32 / 255.0;
-        let out_a = a + dst_a * (1.0 - a);
-        for channel in 0..3 {
-            let mixed = (color[channel] as f32 * a + pixel[channel] as f32 * dst_a * (1.0 - a))
-                / out_a.max(f32::EPSILON);
-            pixel[channel] = mixed.round().clamp(0.0, 255.0) as u8;
-        }
-        pixel[3] = (out_a * 255.0).round() as u8;
-    }
-
-    fn disc(pixels: &mut Rgba, size: i32, cx: f32, cy: f32, radius: f32, color: [u8; 3]) {
-        for y in 0..size {
-            for x in 0..size {
-                let distance =
-                    ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-                blend(
-                    &mut pixels[(y * size + x) as usize],
-                    color,
-                    radius + 0.5 - distance,
-                );
-            }
-        }
-    }
-
-    /// Clears a ring around a status dot so it stays legible on any icon.
-    fn punch(pixels: &mut Rgba, size: i32, cx: f32, cy: f32, radius: f32) {
-        for y in 0..size {
-            for x in 0..size {
-                let distance =
-                    ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-                let keep = (distance - radius).clamp(0.0, 1.0);
-                let pixel = &mut pixels[(y * size + x) as usize];
-                pixel[3] = (pixel[3] as f32 * keep) as u8;
-            }
-        }
     }
 
     fn line(
@@ -635,32 +694,9 @@ mod native {
         }
     }
 
-    const GREEN: [u8; 3] = [0x2F, 0xB3, 0x6B];
-    const AMBER: [u8; 3] = [0xE8, 0xA3, 0x2B];
-    const RED: [u8; 3] = [0xE0, 0x45, 0x4B];
-    const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
-
     fn tray_icon(mood: TrayMood) -> Option<Icon> {
         let size = small_icon_size();
-        let mut pixels = app_picture(size);
-        let s = size as f32;
-        let (dot, color) = match mood {
-            TrayMood::Idle => (None, GREEN),
-            TrayMood::Unread => (Some((s * 0.78, s * 0.22)), RED),
-            TrayMood::Connected => (Some((s * 0.75, s * 0.75)), GREEN),
-            TrayMood::Speaking => (Some((s * 0.75, s * 0.75)), GREEN),
-            TrayMood::Muted => (Some((s * 0.75, s * 0.75)), AMBER),
-            TrayMood::Deafened => (Some((s * 0.75, s * 0.75)), RED),
-        };
-        if let Some((cx, cy)) = dot {
-            let radius = s * 0.22;
-            punch(&mut pixels, size, cx, cy, radius + s * 0.07);
-            if mood == TrayMood::Speaking {
-                disc(&mut pixels, size, cx, cy, radius + s * 0.05, WHITE);
-            }
-            disc(&mut pixels, size, cx, cy, radius, color);
-        }
-        create_icon(size, &pixels)
+        create_icon(size, &tray_picture(mood, size))
     }
 
     fn badge_icon(label: &str) -> Option<Icon> {
@@ -873,19 +909,6 @@ mod native {
             for glyph in ['\u{E720}', '\u{E7F6}', '\u{E778}'] {
                 assert!(glyph_icon(glyph, true).is_some(), "{glyph:?}");
             }
-        }
-
-        #[test]
-        fn status_dot_keeps_a_transparent_ring() {
-            let size = 32;
-            let mut pixels = vec![[255; 4]; size * size];
-            let s = size as f32;
-            punch(&mut pixels, size as i32, s * 0.75, s * 0.75, s * 0.29);
-            disc(&mut pixels, size as i32, s * 0.75, s * 0.75, s * 0.22, RED);
-            let ring = pixels[24 * size + 24 - (s * 0.26) as usize];
-            assert!(ring[3] < 64, "ring alpha {}", ring[3]);
-            let centre = pixels[24 * size + 24];
-            assert_eq!(&centre[..3], &RED);
         }
     }
 }

@@ -114,7 +114,8 @@ pub struct VoiceNote {
 
 pub struct LanvoxApp {
     pub settings: Settings,
-    #[cfg(windows)]
+    /// Start with the Windows sign-in or the Linux session (XDG autostart).
+    #[cfg(any(windows, target_os = "linux"))]
     pub windows_startup: Result<bool, String>,
     pub discovery: Option<Discovery>,
     pub hosted: Option<ServerHandle>,
@@ -248,7 +249,7 @@ impl LanvoxApp {
         mixer.set_output_volume(settings.output_volume);
         let demo = screenshot.is_some();
         let mut app = Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             windows_startup: if demo {
                 Ok(false)
             } else {

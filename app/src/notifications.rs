@@ -21,6 +21,7 @@ pub enum DesktopAction {
 }
 
 /// Voice items shown in the tray menu.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrayVoice {
     pub connected: bool,
@@ -48,7 +49,9 @@ pub fn start(ctx: egui::Context) -> Receiver<DesktopAction> {
     let (tx, rx) = mpsc::channel();
     #[cfg(windows)]
     native::start(tx, ctx);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::start(tx, ctx);
+    #[cfg(not(any(windows, target_os = "linux")))]
     drop((tx, ctx));
     rx
 }
@@ -61,7 +64,9 @@ pub fn set_hotkeys(mute: crate::settings::Hotkey, deafen: crate::settings::Hotke
         keyboard::record(false);
         native::set_hotkeys(mute, deafen);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::set_hotkeys(mute, deafen);
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (mute, deafen);
 }
 
@@ -69,7 +74,9 @@ pub fn set_hotkeys(mute: crate::settings::Hotkey, deafen: crate::settings::Hotke
 pub fn hotkey_status() -> (bool, bool) {
     #[cfg(windows)]
     return native::hotkey_status();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_desktop::hotkey_status();
+    #[cfg(not(any(windows, target_os = "linux")))]
     (false, false)
 }
 
@@ -105,7 +112,9 @@ pub fn notify(title: &str, body: &str) {
 pub fn notify_message(title: &str, body: &str, host: &str, channel: u32, message: u64) {
     #[cfg(windows)]
     native::notify_target(title, body, Some((host.to_owned(), channel, message)));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::notify_message(title, body, host, channel, message);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (host, channel, message);
         notify(title, body);
@@ -116,7 +125,9 @@ pub fn notify_message(title: &str, body: &str, host: &str, channel: u32, message
 pub fn forward_invite(invite: &str) -> bool {
     #[cfg(windows)]
     return native::forward_invite(invite);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_desktop::forward_invite(invite);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = invite;
         false
@@ -126,11 +137,16 @@ pub fn forward_invite(invite: &str) -> bool {
 pub fn shutdown() {
     #[cfg(windows)]
     native::shutdown();
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::shutdown();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn forward_open() -> bool {
-    native::forward_open()
+    #[cfg(windows)]
+    return native::forward_open();
+    #[cfg(target_os = "linux")]
+    crate::linux_desktop::forward_open()
 }
 
 pub fn network_addresses() -> Vec<(String, std::net::IpAddr)> {

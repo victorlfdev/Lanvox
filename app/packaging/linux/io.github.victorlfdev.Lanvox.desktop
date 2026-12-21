@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lanvox
+Comment=Voz, vídeo, texto e tela na rede local
+Exec=@EXEC@ %u
+Icon=io.github.victorlfdev.Lanvox
+Terminal=false
+Categories=Network;Chat;
+Keywords=voz;chamada;chat;tela;rede local;
+MimeType=x-scheme-handler/lanvox;x-scheme-handler/huddle;
+StartupWMClass=io.github.victorlfdev.Lanvox
+SingleMainWindow=true

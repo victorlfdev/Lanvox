@@ -78,7 +78,13 @@ pub(super) fn global_key_down(vk: u32) -> bool {
     (state as u16 & 0x8000) != 0
 }
 
-#[cfg(not(windows))]
+/// On Linux the key is whatever the desktop assigned to the portal's push-to-talk shortcut.
+#[cfg(target_os = "linux")]
+pub(super) fn global_key_down(vk: u32) -> bool {
+    vk != 0 && crate::linux_desktop::push_to_talk_down()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) fn global_key_down(_vk: u32) -> bool {
     false
 }

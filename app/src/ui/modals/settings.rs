@@ -473,14 +473,16 @@ fn startup_preferences(app: &mut LanvoxApp, ui: &mut egui::Ui) {
     use crate::settings::{StartupConnection, StartupDestination};
     ui.add_space(12.0);
     ui.label(RichText::new("Inicialização").strong());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
+        let label = if cfg!(windows) {
+            "Iniciar com o Windows"
+        } else {
+            "Iniciar com a sessão"
+        };
         let mut enabled = app.windows_startup.as_ref().copied().unwrap_or(false);
         if ui
-            .add_enabled(
-                !app.demo,
-                egui::Checkbox::new(&mut enabled, "Iniciar com o Windows"),
-            )
+            .add_enabled(!app.demo, egui::Checkbox::new(&mut enabled, label))
             .changed()
         {
             app.windows_startup = crate::startup::set_enabled(enabled)

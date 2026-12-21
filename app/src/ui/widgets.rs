@@ -86,8 +86,20 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
 /// nothing here because eframe is built without its `webbrowser` feature.
 pub fn open_url(url: &str) {
     let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+    if !(lower.starts_with("https://") || lower.starts_with("http://"))
+        || url.chars().any(char::is_control)
+    {
         return;
+    }
+    // The link is one argument of the opener, never parsed by a shell.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
     }
     #[cfg(windows)]
     {
