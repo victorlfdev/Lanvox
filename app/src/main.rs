@@ -27,6 +27,10 @@ mod file_transfer;
 mod host_backup;
 mod host_cli;
 mod invites;
+#[cfg(keyring)]
+mod keyring;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod linux_desktop;
 mod media;
 #[cfg(feature = "gui")]
 mod media_cache;
@@ -68,6 +72,7 @@ fn run_host(args: &[String]) {
 
 #[cfg(not(feature = "gui"))]
 fn main() {
+    branding::restrict_private_data();
     let args: Vec<String> = std::env::args().collect();
     branding::migrate_legacy_folders();
     run_host(&args);
@@ -75,6 +80,7 @@ fn main() {
 
 #[cfg(feature = "gui")]
 fn main() -> eframe::Result<()> {
+    branding::restrict_private_data();
     let args: Vec<String> = std::env::args().collect();
     branding::migrate_legacy_folders();
     if host_cli::requested(&args) {
@@ -120,6 +126,38 @@ fn main() -> eframe::Result<()> {
     } else {
         None
     };
+    // One desktop per user, so two processes never write the same database and identity.
+    #[cfg(unix)]
+    let _instance = if screenshot.is_none() {
+        match startup::DesktopInstance::acquire() {
+            Ok(Some(instance)) => Some(instance),
+            Ok(None) => {
+                // A link or a second launch goes to the open window, which may still be starting.
+                #[cfg(target_os = "linux")]
+                for _ in 0..40 {
+                    let delivered =
+                        if let Some(invite) = args.iter().find(|arg| branding::is_link(arg)) {
+                            notifications::forward_invite(invite)
+                        } else {
+                            notifications::forward_open()
+                        };
+                    if delivered {
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                notifications::notify("Lanvox", "O Lanvox já está aberto.");
+                eprintln!("O Lanvox já está aberto para este usuário.");
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("Não foi possível verificar a instância do Lanvox: {error}");
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
 
     let screenshot_size = args
         .iter()
@@ -144,6 +182,11 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([940.0, 500.0]);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);
+    }
+    // Wayland matches the window to its .desktop entry (name, icon, portal identity).
+    #[cfg(target_os = "linux")]
+    {
+        viewport = viewport.with_app_id(branding::LINUX_APP_ID);
     }
     // Started by Windows sign-in with "start minimized": stay in the tray until opened.
     if screenshot.is_none()

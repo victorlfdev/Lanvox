@@ -48,9 +48,11 @@ pub enum SourceId {
 pub enum SourceState {
     Visible,
     /// Minimized windows produce no new pictures; viewers keep the last one.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Minimized,
     /// The application excludes itself from capture; viewers see black.
     Protected,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Closed,
 }
 
@@ -426,6 +428,10 @@ fn capture(id: SourceId) -> Result<(u32, u32, Vec<u8>), String> {
 #[cfg(windows)]
 type GameCapture = super::wgc::WgcCapture;
 
+/// A captured picture in memory: width, height, pixels and their layout.
+#[cfg(not(windows))]
+type CpuPicture = (u32, u32, Vec<u8>, PixelFormat);
+
 /// Stand-in where Windows Graphics Capture does not exist.
 #[cfg(not(windows))]
 struct GameCapture;
@@ -437,15 +443,16 @@ impl GameCapture {
     fn grab(&mut self, _: Duration) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         Ok(None)
     }
+    fn take_frame_events(&self) -> u32 {
+        0
+    }
     fn take_map_busy(&mut self) -> u32 {
         0
     }
 }
 
 /// Fast capture of a whole screen through desktop duplication, when available.
-fn start_recorder(
-    id: SourceId,
-) -> Option<(xcap::VideoRecorder, std::sync::mpsc::Receiver<xcap::Frame>)> {
+fn start_recorder(id: SourceId) -> Option<(xcap::VideoRecorder, xcap::FrameReceiver)> {
     let SourceId::Monitor(mid) = id else {
         return None;
     };
@@ -1040,10 +1047,8 @@ impl ScreenShare {
                                 Capture::Gpu(frame) => (None, Some(frame)),
                             };
                             #[cfg(not(windows))]
-                            let (cpu_picture, gpu_frame): (
-                                Option<(u32, u32, Vec<u8>, PixelFormat)>,
-                                Option<()>,
-                            ) = match capture {
+                            let (cpu_picture, gpu_frame): (Option<CpuPicture>, Option<()>) =
+                                match capture {
                                 Capture::Cpu(w, h, p, f) => (Some((w, h, p, f)), None),
                             };
                             let empty_pixels = Vec::new();

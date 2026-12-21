@@ -9,6 +9,7 @@
 use super::codec::PixelFormat;
 
 /// Converts tightly packed RGB channel layouts to NV12 (BT.601 limited range).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn pixels_to_nv12(
     pixels: &[u8],
     w: usize,
@@ -69,9 +70,11 @@ pub use imp::{GpuConvert, HwDecoder, HwEncoder};
 pub struct HwEncoder;
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 pub struct HwDecoder;
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 impl HwDecoder {
     pub fn new(_: u32, _: u32, _: u32) -> Result<Self, String> {
         Err("Decodificação por GPU só está disponível no Windows".into())
@@ -105,6 +108,9 @@ impl HwEncoder {
         _: bool,
     ) -> Result<Option<(Vec<u8>, bool)>, String> {
         Err("indisponível".into())
+    }
+    pub fn take_waits(&mut self) -> (f32, f32) {
+        (0.0, 0.0)
     }
 }
 

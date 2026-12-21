@@ -13,7 +13,8 @@ O Lanvox é um único pacote/binário Rust em `app/`, não um workspace de crate
 | Host e rede | `app/src/net/` | Servidor, conexão, descoberta, datagramas, filas e encaminhamento de mídia. |
 | Persistência | `app/src/storage.rs`, `app/src/storage/` | SQLite, migrações, histórico, anexos, busca e retenção. |
 | Mídia | `app/src/media/` | Captura, codecs, áudio, vídeo, adaptação e reprodução. Consulte o [mapa de mídia](app/src/media/README.md). |
-| Empacotamento e entrega | `app/scripts/`, `app/packaging/`, `.github/workflows/` | Instalador, scripts de release e CI. |
+| Integração Linux | `app/src/linux_desktop.rs`, `app/src/keyring.rs` | Bandeja, atalhos pelo portal, repasse para a instância aberta e chave das credenciais no chaveiro. |
+| Empacotamento e entrega | `app/scripts/`, `app/packaging/`, `.github/workflows/` | Instalador Windows, instalação Linux por usuário, scripts de release e CI. |
 
 Os arquivos de `app/vendor/` são uma dependência vendorizada; trate-os como terceiros e edite-os apenas quando a tarefa exigir uma correção específica nessa dependência.
 

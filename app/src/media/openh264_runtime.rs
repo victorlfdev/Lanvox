@@ -28,7 +28,17 @@ const BLOB: Option<Blob> = Some(Blob {
     file: "openh264-2.6.0-win64.dll",
     sha256: "2076cb5675ec6c1a4c70e7a2a322552f547b6eeed649d6dfcd9e02a543b24691",
 });
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+/// Cisco publishes only an MD5 (`1859c0aaf825429cbf36f1f496c5e08c`) for this file; this
+/// SHA-256 was taken from the copy that matched it, downloaded from Cisco over HTTPS.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const BLOB: Option<Blob> = Some(Blob {
+    file: "libopenh264-2.6.0-linux64.8.so",
+    sha256: "2f0cde7c6a6abcf5cae76942894ea42897fa677bce4ed6c91a24dd1b041d5f04",
+});
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64")
+)))]
 const BLOB: Option<Blob> = None;
 
 const MAX_COMPRESSED: usize = 8 * 1024 * 1024;
@@ -145,7 +155,6 @@ pub fn download() {
 
 #[cfg(windows)]
 fn fetch(blob: &Blob, path: &std::path::Path) -> Result<(), String> {
-    use std::io::Read;
     use windows::core::PCWSTR;
     use windows::Win32::System::Com::Urlmon::URLDownloadToFileW;
 
@@ -160,12 +169,53 @@ fn fetch(blob: &Blob, path: &std::path::Path) -> Result<(), String> {
     let compressed = std::fs::read(&compressed_path);
     let _ = std::fs::remove_file(&compressed_path);
     downloaded.map_err(|e| format!("download falhou ({e})"))?;
-    let compressed = compressed.map_err(|e| e.to_string())?;
+    install(blob, &compressed.map_err(|e| e.to_string())?, path)
+}
+
+/// Linux: `curl`, HTTPS only (redirects included), size-capped. The file is trusted only
+/// after the SHA-256 check in `install`.
+#[cfg(target_os = "linux")]
+fn fetch(blob: &Blob, path: &std::path::Path) -> Result<(), String> {
+    let dir = path.parent().ok_or("caminho inválido")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let compressed_path = dir.join(format!("{}.bz2.part", blob.file));
+    let url = format!("https://ciscobinary.openh264.org/{}.bz2", blob.file);
+    let output = std::process::Command::new("curl")
+        .args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--proto", "=https", "--proto-redir", "=https"])
+        .args(["--max-time", "180", "--max-filesize"])
+        .arg(MAX_COMPRESSED.to_string())
+        .arg("--output")
+        .arg(&compressed_path)
+        .arg("--")
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .output();
+    let compressed = std::fs::read(&compressed_path);
+    let _ = std::fs::remove_file(&compressed_path);
+    let output = output.map_err(|e| format!("curl indisponível ({e}); instale o curl"))?;
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("download falhou ({})", reason.trim()));
+    }
+    install(blob, &compressed.map_err(|e| e.to_string())?, path)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn fetch(_: &Blob, _: &std::path::Path) -> Result<(), String> {
+    Err("download indisponível nesta plataforma".into())
+}
+
+/// Decompresses Cisco's archive and puts the library in place only if it matches `blob`.
+#[cfg(any(windows, target_os = "linux"))]
+fn install(blob: &Blob, compressed: &[u8], path: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
+    let dir = path.parent().ok_or("caminho inválido")?;
     if compressed.len() > MAX_COMPRESSED {
         return Err("arquivo baixado grande demais".into());
     }
     let mut library = Vec::new();
-    bzip2::read::BzDecoder::new(compressed.as_slice())
+    bzip2::read::BzDecoder::new(compressed)
         .take(MAX_LIBRARY + 1)
         .read_to_end(&mut library)
         .map_err(|e| format!("arquivo corrompido ({e})"))?;
@@ -178,11 +228,6 @@ fn fetch(blob: &Blob, path: &std::path::Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&partial);
         e.to_string()
     })
-}
-
-#[cfg(not(windows))]
-fn fetch(_: &Blob, _: &std::path::Path) -> Result<(), String> {
-    Err("download indisponível nesta plataforma".into())
 }
 
 /// Placeholder for a stream with no picture yet; mentions the codec when it is missing,

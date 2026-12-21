@@ -67,7 +67,18 @@ Por padrão, fechar a janela no Windows mantém o Lanvox na área de notificaç�
 
 O bloqueio local oculta conteúdo e silencia a pessoa neste dispositivo; as permissões de acesso continuam sendo aplicadas pelo host. Arquivos preparados ficam armazenados neste dispositivo até serem removidos ou enviados. A retomada após reiniciar o cliente acontece quando o anexo recuperado é enviado novamente; envios parciais antigos expiram após sete dias e são limpos na inicialização do host ou durante a manutenção.
 
-Interface em português. O desktop Windows é o alvo de empacotamento; o host sem interface é preparado também para Linux. Navegador, celular e federação entre hosts não são fornecidos por esta versão. Nas demais plataformas, notificações dependem das capacidades do sistema.
+Interface em português. O desktop Windows tem instalador; no Linux, o desktop é instalado por usuário (abaixo) e o host sem interface também roda em Docker. Navegador, celular e federação entre hosts não são fornecidos por esta versão. Nas demais plataformas, notificações dependem das capacidades do sistema.
+
+O desktop também roda no Linux (X11 ou Wayland via PipeWire), sem pacote de distribuição: em `app/`, `cargo build --release && ./scripts/install-linux.sh` instala para o usuário atual (binário em `~/.local/bin`, ícone, entrada no menu e links `lanvox://`); `--uninstall` remove a instalação e mantém os dados. São necessárias as bibliotecas de desenvolvimento de ALSA, PipeWire, D-Bus, xcb/Xrandr, xkbcommon, Wayland, EGL/GBM e V4L2, além de `clang`; em execução, `curl` (download do OpenH264), `notify-send` e `xdg-open`.
+
+No Linux:
+- Credenciais são cifradas com uma chave guardada no chaveiro do sistema (Secret Service: KWallet, GNOME Keyring, KeePassXC). Sem chaveiro, ficam em arquivos acessíveis somente ao usuário e são cifradas quando ele estiver disponível. Uma credencial cifrada só abre com o mesmo chaveiro; para outra máquina, use a exportação portátil.
+- Arquivos e pastas criados pelo Lanvox são privados ao usuário, e apenas uma instância do desktop roda por usuário; abrir de novo ou clicar em um link `lanvox://` entrega o pedido à janela aberta.
+- H.264 usa o binário OpenH264 da Cisco (CPU), baixado por HTTPS e verificado por SHA-256, como no Windows. Não há aceleração por GPU.
+- Os atalhos globais de microfone e áudio passam pelo portal do desktop, que pede confirmação e permite trocar as teclas nas configurações do sistema; "aperte para falar" fora da janela usa a tecla atribuída lá. Com a janela em foco, as teclas do Lanvox funcionam como no Windows.
+- O ícone na bandeja (StatusNotifierItem) mostra o estado da voz e tem as ações rápidas. Fechar a janela encerra o app, porque nem todo desktop exibe a bandeja.
+- **Iniciar com a sessão** cria uma entrada em `~/.config/autostart`.
+- Não há áudio de aplicativo compartilhado, reprodução de vídeo, prévia de miniaturas nem atualização automática.
 
 ## Host independente
 

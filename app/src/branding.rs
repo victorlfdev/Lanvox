@@ -12,6 +12,9 @@ use std::path::Path;
 pub const NAME: &str = "Lanvox";
 /// Folder name of the standalone host's default data directory.
 pub const HOST_DIR: &str = "LanvoxHost";
+/// Linux application id: the `.desktop` file name and the id given to desktop portals.
+#[cfg(target_os = "linux")]
+pub const LINUX_APP_ID: &str = "io.github.victorlfdev.Lanvox";
 /// Scheme of invitation and message links.
 pub const SCHEME: &str = "lanvox://";
 
@@ -59,6 +62,38 @@ pub fn migrate_legacy_folders() {
     }
     if let Some(config) = dirs::config_dir() {
         migrate(&config.join(LEGACY_HOST_DIR), &config.join(HOST_DIR));
+    }
+}
+
+/// On Unix, makes files and folders created from now on private to this user, and tightens
+/// the app's own folders if they are readable by others. Call first in `main`. Windows
+/// already confines them to the user's profile.
+pub fn restrict_private_data() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: umask only changes this process's mask for files it creates.
+        unsafe {
+            libc::umask(0o077);
+        }
+        let folders = [
+            dirs::config_dir().map(|root| root.join(NAME)),
+            dirs::data_local_dir().map(|root| root.join(NAME)),
+            dirs::config_dir().map(|root| root.join(HOST_DIR)),
+        ];
+        for folder in folders.into_iter().flatten() {
+            // A symlink is left alone: its target is not necessarily ours.
+            let Ok(metadata) = std::fs::symlink_metadata(&folder) else {
+                continue;
+            };
+            if metadata.is_dir() && metadata.permissions().mode() & 0o077 != 0 {
+                if let Err(error) =
+                    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+                {
+                    eprintln!("{NAME}: could not restrict {}: {error}", folder.display());
+                }
+            }
+        }
     }
 }
 

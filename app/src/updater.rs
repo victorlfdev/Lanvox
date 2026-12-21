@@ -288,6 +288,7 @@ mod client {
         Available(Manifest),
         Downloading(Manifest),
         Ready(Manifest, PathBuf),
+        #[cfg_attr(not(windows), allow(dead_code))]
         Installing,
         Failed(String),
     }

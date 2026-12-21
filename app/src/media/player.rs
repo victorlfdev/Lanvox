@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 /// Where the video comes from.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum VideoSource {
     /// A file already downloaded into memory (`name` helps container detection).
     Bytes { name: String, data: Vec<u8> },

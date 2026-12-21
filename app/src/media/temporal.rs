@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext};
 /// Vulkan video encoding.
 trait HwBackend {
     fn name(&self) -> String;
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn is_vulkan_video(&self) -> bool {
         false
     }
@@ -137,8 +138,11 @@ pub struct TemporalEncoder {
     /// Accumulated GPU encoder waits (NeedInput, output) since last read, in ms.
     hw_need_ms: f32,
     hw_out_ms: f32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     hw_underproducing_windows: u8,
+    #[cfg_attr(not(windows), allow(dead_code))]
     vulkan_mf_fallback_attempted: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
     force_next_keyframe: bool,
     #[cfg(windows)]
     gpu_device: Option<(ID3D11Device, ID3D11DeviceContext)>,
@@ -159,7 +163,7 @@ impl TemporalEncoder {
     }
 
     /// GPU encoder event waits since the last call, in milliseconds.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn take_hw_waits(&mut self) -> (f32, f32) {
         (
             std::mem::take(&mut self.hw_need_ms),
