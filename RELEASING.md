@@ -40,8 +40,17 @@ Formato `x.y.z`, só números (o app ignora versões com sufixo, como `0.2.0-bet
    ./scripts/sign-release.ps1 -Version 0.1.1 -Notes "O que mudou"
    ```
 
+   No Linux, o equivalente (precisa de `gh`, `jq` e `openssl`):
+
+   ```sh
+   cd app
+   ./scripts/sign-release.sh --version 0.1.1 --key /caminho/privado/lanvox-update.key --notes "O que mudou"
+   ```
+
+   Antes de anexar, a versão para Linux também confere a assinatura com a `PUBLIC_KEY_HEX` do app.
+
    O script recusa rodar se `Cargo.toml` não bater com a versão, se a release já estiver publicada ou se já tiver manifesto anexado.
-5. Revise o rascunho no GitHub e publique (ou rode o script com `-Publish` para publicar no mesmo passo). O app procura os dois arquivos em `releases/latest/download/`.
+5. Revise o rascunho no GitHub e publique (ou rode o script com `-Publish`, ou `--publish` no Linux, para publicar no mesmo passo). O app procura os dois arquivos em `releases/latest/download/`.
 6. Teste num cliente com a versão anterior: Configurações › Minha conta › Atualizações › *Procurar atualizações*.
 
 ## Notas
