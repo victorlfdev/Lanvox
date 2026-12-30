@@ -37,4 +37,4 @@ Comece em `app/src/app/streaming.rs` para o acionamento, `app/src/media/screen.r
 
 ## Contexto e documentos
 
-`README.md` e `RELEASE_NOTES.md` descrevem o produto atual e releases. `CORRECOES.md` registra uma etapa de correção passada. `IMPLEMENTACAO.md` é um registro histórico da versão 0.1.0. As análises detalhadas sob `analise/` e `ANALISE_TECNICA.md` são locais e ignoradas pelo Git; não são necessárias para implementar mudanças atuais.
+`README.md` e `RELEASE_NOTES.md` descrevem o produto atual e releases. [`docs/historico/CORRECOES.md`](docs/historico/CORRECOES.md) registra uma etapa de correção passada. [`docs/historico/IMPLEMENTACAO.md`](docs/historico/IMPLEMENTACAO.md) é um registro histórico da versão 0.1.0. As análises detalhadas sob `analise/` e `ANALISE_TECNICA.md` são locais e ignoradas pelo Git; não são necessárias para implementar mudanças atuais.

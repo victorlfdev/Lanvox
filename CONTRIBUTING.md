@@ -31,6 +31,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo test --locked --no-default-features
 ```
 
 Use o e-mail `noreply` do GitHub nos commits para não expor o seu e-mail pessoal.

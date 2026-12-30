@@ -45,7 +45,7 @@ São 26 verificações adicionais em relação à base, incluindo um ensaio de d
 
 No ensaio sintético original — vinte mensagens, SQLite em memória, 4 MiB de metadados de avatares — o tempo caiu de **2.155 ms para 1 ms**. A última execução sem avatares também registrou 1 ms. É uma medição local em perfil dev, com resolução em milissegundos, sem rede, disco ou dispositivos; não representa um fator geral de aceleração nem percentis de produção.
 
-Código de regressão: [host](app/src/net/server/workspace/tests/regressions.rs), [cliente](app/src/state_regressions.rs), [armazenamento](app/src/storage/tests.rs), [arquivos](app/src/file_transfer.rs) e [áudio](app/src/media/audio/output_ring.rs). Captura: [interface em tamanho mínimo](app/target/qa/correcoes-chat-940.png).
+Código de regressão: [host](../../app/src/net/server/workspace/tests/regressions.rs), [cliente](../../app/src/state_regressions.rs), [armazenamento](../../app/src/storage/tests.rs), [arquivos](../../app/src/file_transfer.rs) e [áudio](../../app/src/media/audio/output_ring.rs).
 
 ## Compatibilidade
 

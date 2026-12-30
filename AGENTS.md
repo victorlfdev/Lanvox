@@ -15,7 +15,7 @@ O Lanvox é um único pacote Rust em `app/`; rode os comandos `cargo` de lá. [A
 
 - Textos da interface e documentação em português; comentários no código e mensagens de commit em inglês.
 - Atualize o `README.md` quando o comportamento visível ao usuário mudar, e o `RELEASE_NOTES.md` só ao preparar uma release.
-- `CORRECOES.md` e `IMPLEMENTACAO.md` são registros históricos: não os use como especificação atual nem os atualize.
+- `docs/historico/` guarda registros de etapas passadas: não os use como especificação atual nem os atualize.
 
 ## Validação
 
