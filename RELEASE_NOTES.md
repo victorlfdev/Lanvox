@@ -5,7 +5,7 @@
 - Com a janela minimizada ou totalmente coberta, quando o sistema informa isso, o vídeo recebido não é decodificado e a prévia local não é atualizada. O áudio continua.
 - O desktop agora roda no Linux (X11 e Wayland), com instalação a partir do código-fonte: credenciais protegidas pelo chaveiro do sistema, ícone na bandeja, atalhos globais, notificações e links `lanvox://`. O README descreve os requisitos.
 - No Linux, tela e câmera são codificadas e decodificadas pela GPU quando o driver oferece H.264 por Vulkan Video. No Wayland, a imagem da tela permanece na GPU, da captura à codificação, quando o sistema permite. Nos outros casos, a CPU assume.
-- Correção de segurança: `zbus` 5.19.1 e 6.9.0 (RUSTSEC-2026-0724), usado no Linux.
+- Correções de segurança no Linux: `zbus` 5.19.2 e 6.10.0 e `zvariant` 5.15.2 (RUSTSEC-2026-0724, RUSTSEC-2026-0740 e RUSTSEC-2026-0741).
 
 Esta atualização mantém o protocolo 7: versões anteriores continuam conectando, sem o reenvio. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele.
 
