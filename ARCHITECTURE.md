@@ -16,7 +16,7 @@ O Lanvox é um único pacote/binário Rust em `app/`, não um workspace de crate
 | Integração Linux | `app/src/linux_desktop.rs`, `app/src/keyring.rs` | Bandeja, atalhos pelo portal, repasse para a instância aberta e chave das credenciais no chaveiro. |
 | Empacotamento e entrega | `app/scripts/`, `app/packaging/`, `.github/workflows/` | Instalador Windows, instalação Linux por usuário, scripts de release e CI. |
 
-Os arquivos de `app/vendor/` são uma dependência vendorizada; trate-os como terceiros e edite-os apenas quando a tarefa exigir uma correção específica nessa dependência.
+`app/vendor/` contém cópias modificadas de duas dependências, `gpu-video` (codificação e decodificação por Vulkan Video) e `nokhwa-bindings-windows` (câmera no Windows). Trate-as como código de terceiros e edite-as apenas quando a tarefa exigir uma correção específica na própria dependência.
 
 ## Fluxos úteis para navegação
 

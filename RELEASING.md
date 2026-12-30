@@ -20,7 +20,6 @@ Se a chave privada vazar: gere outra, troque `PUBLIC_KEY_HEX`, distribua a nova 
 
 Formato `x.y.z`, só números (o app ignora versões com sufixo, como `0.2.0-beta`) e sempre maior que a instalada.
 
-- **Primeira release: `0.1.0`.** É a versão atual do `Cargo.toml` e não muda antes de ser publicada. Como ela é instalada manualmente, só a versão seguinte consegue testar a atualização automática.
 - **Atualizações pequenas: aumente só o último número (`0.1.1`, `0.1.2`, …).** Vale para correções de bugs, ajustes de interface, pequenas melhorias e atualizações de dependências.
 - **Recursos novos de tamanho relevante: aumente o do meio e zere o último (`0.2.0`).**
 - **Mudou o protocolo (`PROTOCOL_VERSION`): aumente pelo menos o do meio**, porque host e clientes precisam atualizar juntos. Escreva isso nas notas da versão.

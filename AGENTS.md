@@ -1,25 +1,42 @@
 # Orientações para agentes
 
-Este arquivo contém o contexto mínimo compartilhado para tarefas no Lanvox.
-
-## Antes de editar
-
-1. Leia este arquivo e consulte [ARCHITECTURE.md](ARCHITECTURE.md) para localizar o fluxo afetado.
-2. Use `rg` para encontrar os símbolos envolvidos e leia trechos próximos. Não carregue arquivos grandes ou histórico inteiro sem necessidade.
-3. Consulte o `README.md` ou o contrato técnico apenas quando a tarefa tocar comportamento descrito neles.
-4. Defina o menor conjunto de arquivos que resolve o pedido. Os módulos pertencem ao domínio do problema; não há papéis fixos de agente.
+O Lanvox é um único pacote Rust em `app/`; rode os comandos `cargo` de lá. [ARCHITECTURE.md](ARCHITECTURE.md) mapeia os módulos e os fluxos; para captura, áudio e vídeo, use [`app/src/media/README.md`](app/src/media/README.md).
 
 ## Mudanças que cruzam módulos
 
-- Protocolo, permissões, identidade ou persistência podem afetar o cliente e o host. Verifique ambos os caminhos e atualize os contratos aplicáveis.
-- Mudanças de mídia podem atravessar captura, codec, adaptação, transporte e apresentação. Use o mapa em [`app/src/media/README.md`](app/src/media/README.md).
-- Preserve limites de fila, autenticação, idempotência e compatibilidade de banco/protocolo existentes. Não altere esses contratos incidentalmente.
-- Atualize o README para mudanças observáveis por usuários e `RELEASE_NOTES.md` ao preparar uma release; não transforme notas históricas em especificação atual.
+- O mesmo código compila como desktop (feature `gui`, padrão) para Windows e Linux e como host sem interface (`--no-default-features`). Uma mudança pode passar em uma dessas combinações e quebrar outra.
+- Protocolo, permissões, identidade e persistência envolvem cliente e host: confira os dois lados e atualize o [IMPLEMENTATION_CONTRACT.md](IMPLEMENTATION_CONTRACT.md).
+- Preserve os limites de fila, a autenticação, a idempotência e a compatibilidade de banco e protocolo. Só os altere quando a tarefa pedir.
+- Mudança incompatível no protocolo exige aumentar `PROTOCOL_VERSION` (`app/src/auth.rs`), o que obriga host e clientes a atualizarem juntos; veja a política de versões em [RELEASING.md](RELEASING.md).
+- Mudança de schema exige migração em `app/src/storage/migrations.rs` e aumento de `SCHEMA_VERSION` (`app/src/storage.rs`). As migrações só avançam: um banco mais novo que o app não abre.
+- `app/vendor/` contém cópias corrigidas de dependências de terceiros, ligadas por `[patch.crates-io]`. Edite-as só para corrigir a própria dependência.
+
+## Textos e documentação
+
+- Textos da interface e documentação em português; comentários no código e mensagens de commit em inglês.
+- Atualize o `README.md` quando o comportamento visível ao usuário mudar, e o `RELEASE_NOTES.md` só ao preparar uma release.
+- `CORRECOES.md` e `IMPLEMENTACAO.md` são registros históricos: não os use como especificação atual nem os atualize.
 
 ## Validação
 
-Execute somente as verificações pertinentes ao escopo. A matriz oficial está em `README.md` e `.github/workflows/ci.yml`. Os testes marcados `ignore` podem acessar dispositivos, capturar a tela ou executar benchmarks; não os rode sem uma solicitação explícita e um ambiente apropriado. Informe claramente verificações não executadas.
+Em `app/`, rode o que corresponder ao escopo da mudança:
 
-## Contexto local
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+# Host sem interface: código compartilhado, rede, armazenamento
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo test --locked --no-default-features
+# Código `cfg(windows)`, a partir do Linux (requer o alvo do rustup e o mingw-w64)
+cargo check --locked --target x86_64-pc-windows-gnu
+```
 
-`ANALISE_TECNICA.md` e `analise/` são ignorados pelo Git e podem não existir em outros clones. Eles são registros históricos, não pré-requisitos para entender ou concluir uma tarefa. Use os mapas rastreados neste repositório como contexto compartilhado.
+- No Linux, `clippy` e `test` sem `--target` não compilam o código `cfg(windows)`; mudanças nele precisam do `cargo check` acima. A CI cobre Windows, desktop Linux e host.
+- Não rode testes `#[ignore]` sem pedido explícito: eles podem capturar a tela, abrir câmera e áudio ou executar benchmarks longos.
+- Para conferir a interface sem dispositivos nem preferências pessoais, use `cargo run --locked -- --screenshot ./target/qa/chat.png --screenshot-view chat`; os outros modos estão em `README.md`, seção Validação.
+- No relato, diga quais verificações não foram executadas.
+
+## Segredos
+
+Convites `lanvox://…?token=…`, backups, bancos e chaves nunca entram no Git, em logs ou em capturas de tela. Em testes e exemplos, use valores fictícios; a CI bloqueia convites com token de aparência real.
