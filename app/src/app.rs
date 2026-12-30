@@ -154,6 +154,8 @@ pub struct LanvoxApp {
     pub focused: Option<StreamKey>,
     pub fullscreen: bool,
     pub popout: Option<StreamKey>,
+    /// When the window was last on view.
+    last_visible: Instant,
     pub modal: Modal,
     pub picker: PickerState,
     pub notice: Option<(String, Instant)>,
@@ -292,6 +294,7 @@ impl LanvoxApp {
             focused: None,
             fullscreen: false,
             popout: None,
+            last_visible: Instant::now(),
             modal: Modal::None,
             picker: PickerState::default(),
             notice: None,
@@ -449,6 +452,12 @@ impl LanvoxApp {
         // visible window counts as focused, and its keys are not replayed.
         let shown = ctx.input(|i| i.viewport().visible().unwrap_or(true));
         self.notification_focused = shown && ctx.input(|i| i.focused);
+        // A moment's grace, so that switching windows does not interrupt the video.
+        if shown || self.popout.is_some() {
+            self.last_visible = Instant::now();
+        }
+        self.pictures
+            .set_visible(self.last_visible.elapsed() < Duration::from_secs(3));
         if self.screenshot.is_none() && !self.demo {
             crate::updater::poll(
                 ctx,

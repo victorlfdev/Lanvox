@@ -66,7 +66,7 @@ fn has_nal(data: &[u8], kind: u8) -> bool {
 #[cfg(windows)]
 pub use imp::{GpuConvert, HwDecoder, HwEncoder};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct HwEncoder;
 
 #[cfg(not(windows))]
@@ -87,7 +87,7 @@ impl HwDecoder {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl HwEncoder {
     pub fn new(_: u32, _: u32, _: u32, _: u32) -> Result<Self, String> {
         Err("Codificação por GPU só está disponível no Windows".into())

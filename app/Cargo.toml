@@ -1,6 +1,6 @@
 [package]
 name = "lanvox"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 description = "Voice, video, text and screen sharing over the local network"
 license = "Apache-2.0"
@@ -9,7 +9,7 @@ license = "Apache-2.0"
 default = ["gui"]
 # The window, audio, camera and screen capture. Turn off (`--no-default-features`)
 # to build only the host that runs in Docker.
-gui = ["dep:eframe", "dep:egui", "dep:cpal", "dep:xcap", "dep:nokhwa", "dep:winit", "dep:rfd", "dep:if-addrs", "dep:opusic-c", "dep:sonora", "dep:wasapi", "dep:openh264", "dep:openh264-sys2", "dep:bzip2", "dep:nnnoiseless", "dep:arboard", "dep:gpu-video", "dep:zbus", "dep:ksni"]
+gui = ["dep:eframe", "dep:egui", "dep:cpal", "dep:xcap", "dep:nokhwa", "dep:winit", "dep:rfd", "dep:if-addrs", "dep:opusic-c", "dep:sonora", "dep:wasapi", "dep:openh264", "dep:openh264-sys2", "dep:bzip2", "dep:nnnoiseless", "dep:arboard", "dep:gpu-video", "dep:zbus", "dep:ksni", "dep:ashpd", "dep:pipewire", "dep:pollster", "dep:wgpu", "dep:ash"]
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"], optional = true }
@@ -29,6 +29,7 @@ dirs = "7"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rand = "0.10"
 ring = "0.17.14"
+socket2 = "0.6"
 rusqlite = { version = "0.42", features = ["bundled", "backup", "blob"] }
 rfd = { version = "0.18", optional = true }
 if-addrs = { version = "0.15", optional = true }
@@ -51,7 +52,7 @@ openh264 = { version = "0.9.10", features = ["source"] }
 # Vulkan Video encoder probe (see media::bench::benchmark_vulkan_video_encoder).
 gpu-video = "0.5"
 wgpu = "30"
-pollster = "0.3"
+pollster = "1.0"
 
 [target.'cfg(unix)'.dependencies]
 # umask: new data files are private to the user, as %LOCALAPPDATA% is on Windows.
@@ -62,6 +63,15 @@ libc = "0.2"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 # Tray icon (StatusNotifierItem) on the same zbus/async-io runtime, without tokio.
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"], optional = true }
+# Wayland screen capture (see src/media/portal_capture.rs); the versions xcap already uses.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"], optional = true }
+pipewire = { version = "0.10", optional = true }
+pollster = { version = "1.0", optional = true }
+# H.264 on the GPU (see src/media/vulkan_linux.rs).
+gpu-video = { version = "0.5", optional = true }
+# Only its types, to ask which GPU memory layouts can be captured.
+ash = { version = "0.38", default-features = false, features = ["std"], optional = true }
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_Console", "Win32_System_DataExchange", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Power", "Win32_System_SystemInformation"] }
@@ -83,3 +93,5 @@ winresource = "0.1"
 
 [patch.crates-io]
 nokhwa-bindings-windows = { path = "vendor/nokhwa-bindings-windows" }
+# Adds changing the bitrate of a running encoder.
+gpu-video = { path = "vendor/gpu-video" }

@@ -6,6 +6,8 @@ pub(super) struct OutputRing {
     samples: Box<[AtomicU64]>,
     read: AtomicUsize,
     written: AtomicUsize,
+    /// Frames the device asks for at a time, following its recent largest request.
+    request: AtomicUsize,
     pub stop: AtomicBool,
 }
 impl OutputRing {
@@ -16,6 +18,7 @@ impl OutputRing {
                 .collect(),
             read: AtomicUsize::new(0),
             written: AtomicUsize::new(0),
+            request: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         })
     }
@@ -23,6 +26,21 @@ impl OutputRing {
         self.written
             .load(Ordering::Acquire)
             .wrapping_sub(self.read.load(Ordering::Acquire))
+    }
+    /// Called by the device callback before it reads `frames`. A larger request counts
+    /// at once and is forgotten slowly, so one late wakeup does not add lasting delay.
+    pub fn note_request(&self, frames: usize) {
+        let recent = self.request.load(Ordering::Relaxed);
+        self.request
+            .store(frames.max(recent - recent.div_ceil(64)), Ordering::Relaxed);
+    }
+    /// Frames to keep ready: one whole device request plus one mixing block, never less
+    /// than two blocks. A fixed level only fits devices that ask for 10 ms at a time;
+    /// ALSA asks for 25 ms or more and played silence for the part that was missing.
+    pub fn target(&self, block: usize) -> usize {
+        (self.request.load(Ordering::Relaxed) + block)
+            .max(block * 2)
+            .min(self.samples.len() - block)
     }
     pub fn push(&self, value: [f32; 2]) -> bool {
         let written = self.written.load(Ordering::Relaxed);
@@ -54,8 +72,16 @@ impl OutputRing {
 pub(super) struct OutputConsumer {
     pub ring: Arc<OutputRing>,
     pub mixer: Arc<super::Mixer>,
+    pub prioritized: bool,
 }
 impl OutputConsumer {
+    /// Start of a device callback that will read `frames` frames.
+    pub fn begin(&mut self, frames: usize) {
+        if !std::mem::replace(&mut self.prioritized, true) {
+            crate::media::sched::audio_thread();
+        }
+        self.ring.note_request(frames);
+    }
     pub fn next_sample(&mut self) -> [f32; 2] {
         if self.mixer.deafened.load(Ordering::Relaxed) {
             let _ = self.ring.pop();
@@ -76,6 +102,47 @@ impl Drop for OutputConsumer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steady state of a device that takes `request` frames per wakeup.
+    fn missing_frames(request: usize) -> usize {
+        const BLOCK: usize = 441;
+        let ring = OutputRing::new(BLOCK * 16);
+        let mut missing = 0;
+        for wakeup in 0..200 {
+            while ring.buffered() < ring.target(BLOCK) {
+                for _ in 0..BLOCK {
+                    assert!(ring.push([0.0; 2]));
+                }
+            }
+            ring.note_request(request);
+            let got = (0..request).filter(|_| ring.pop().is_some()).count();
+            if wakeup > 0 {
+                missing += request - got;
+            }
+        }
+        missing
+    }
+
+    #[test]
+    fn ring_covers_device_requests_larger_than_two_blocks() {
+        // 10 ms (WASAPI), 25 ms and 26.7 ms (ALSA on PipeWire), 80 ms.
+        for request in [441, 1102, 1176, 3528] {
+            assert_eq!(missing_frames(request), 0, "request of {request} frames");
+        }
+    }
+
+    #[test]
+    fn one_large_request_does_not_delay_playback_forever() {
+        let ring = OutputRing::new(441 * 16);
+        assert_eq!(ring.target(441), 882);
+        ring.note_request(4410);
+        assert_eq!(ring.target(441), 4851);
+        for _ in 0..200 {
+            ring.note_request(441);
+        }
+        assert_eq!(ring.target(441), 882);
+    }
+
     #[test]
     fn producer_consumer_wraparound_preserves_order_and_bounds() {
         let ring = OutputRing::new(8);

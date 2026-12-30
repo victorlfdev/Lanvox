@@ -1,6 +1,6 @@
 //! Validates and reconstructs stream pictures, recovering after missing deltas.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,6 +16,9 @@ use crate::protocol::{picture_bytes, CursorShape, CursorState, EncodedVideoFrame
 
 pub type StreamKey = (UserId, StreamKind);
 const MAX_STORE_BYTES: usize = 128 * 1024 * 1024;
+/// Later pictures kept while a lost one is being sent again.
+const MAX_HELD: usize = 24;
+const MAX_HELD_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct Picture {
     pub width: u32,
@@ -82,9 +85,20 @@ pub struct CursorView {
 pub struct PictureStore {
     inner: Arc<Mutex<HashMap<StreamKey, Picture>>>,
     cursors: Arc<Mutex<HashMap<UserId, CursorView>>>,
+    hidden: Arc<AtomicBool>,
 }
 
 impl PictureStore {
+    /// Whether the window can be seen. While it cannot, received video is not decoded and
+    /// the preview of the own screen is not refreshed.
+    pub fn set_visible(&self, visible: bool) {
+        self.hidden.store(!visible, Ordering::Relaxed);
+    }
+
+    pub fn visible(&self) -> bool {
+        !self.hidden.load(Ordering::Relaxed)
+    }
+
     pub fn put_cursor(&self, owner: UserId, state: CursorState) {
         if !state.valid() {
             return;
@@ -296,6 +310,110 @@ enum DecodeFrame {
     Forget,
 }
 
+/// Pictures of one stream that arrived ahead of a missing one.
+struct Held {
+    since: Instant,
+    bytes: usize,
+    jobs: BTreeMap<u32, DecodeJob>,
+}
+
+/// Puts H.264 pictures back in order while the transport repairs a loss, so that one
+/// lost datagram costs a short wait instead of a new key picture.
+#[derive(Default)]
+struct Reorder(HashMap<StreamKey, Held>);
+
+impl Reorder {
+    /// Returns the picture if it should be decoded now. `last` is the previous picture
+    /// decoded, or `None` when only a key picture can follow.
+    fn admit(&mut self, job: DecodeJob, last: Option<u32>, repairs: bool) -> Option<DecodeJob> {
+        let DecodeFrame::H264(frame) = &job.frame else {
+            self.0.remove(&job.key);
+            return Some(job);
+        };
+        let Some(last) = last else {
+            if !frame.keyframe {
+                return Some(job);
+            }
+            self.drop_through(job.key, frame.seq);
+            return Some(job);
+        };
+        if frame.keyframe {
+            self.drop_through(job.key, frame.seq);
+            return Some(job);
+        }
+        let ahead = frame.seq.wrapping_sub(last.wrapping_add(1));
+        if ahead == 0 || !repairs {
+            return Some(job);
+        }
+        if ahead > u32::MAX / 2 {
+            return None; // Already decoded, or given up.
+        }
+        let (seq, bytes) = (frame.seq, frame.data.len());
+        let held = self.0.entry(job.key).or_insert_with(|| Held {
+            since: Instant::now(),
+            bytes: 0,
+            jobs: BTreeMap::new(),
+        });
+        if held.jobs.len() >= MAX_HELD || held.bytes.saturating_add(bytes) > MAX_HELD_BYTES {
+            self.0.remove(&job.key);
+            return Some(job); // The decoder sees the gap and asks for a key picture.
+        }
+        if held.jobs.insert(seq, job).is_none() {
+            held.bytes += bytes;
+        }
+        None
+    }
+
+    fn drop_through(&mut self, key: StreamKey, seq: u32) {
+        if let Some(held) = self.0.get_mut(&key) {
+            held.jobs
+                .retain(|other, _| other.wrapping_sub(seq).wrapping_sub(1) < u32::MAX / 2);
+            held.since = Instant::now();
+            if held.jobs.is_empty() {
+                self.0.remove(&key);
+            }
+        }
+    }
+
+    /// The held picture that follows `last`, if it is here.
+    fn next(&mut self, key: StreamKey, last: Option<u32>) -> Option<DecodeJob> {
+        let held = self.0.get_mut(&key)?;
+        let mut job = held.jobs.remove(&last?.wrapping_add(1))?;
+        if let DecodeFrame::H264(frame) = &job.frame {
+            held.bytes = held.bytes.saturating_sub(frame.data.len());
+        }
+        // The wait was for the network, not for this decoder.
+        job.queued = Instant::now();
+        held.since = job.queued;
+        if held.jobs.is_empty() {
+            self.0.remove(&key);
+        }
+        Some(job)
+    }
+
+    /// A picture whose predecessor will not come any more.
+    fn expired(&mut self) -> Option<DecodeJob> {
+        let key = *self
+            .0
+            .iter()
+            .find(|(_, held)| held.since.elapsed() >= crate::net::datagram::REPAIR_WINDOW)?
+            .0;
+        self.0.remove(&key)?.jobs.pop_first().map(|(_, mut job)| {
+            job.queued = Instant::now();
+            job
+        })
+    }
+
+    fn wait(&self) -> Duration {
+        self.0
+            .values()
+            .map(|held| crate::net::datagram::REPAIR_WINDOW.saturating_sub(held.since.elapsed()))
+            .min()
+            .unwrap_or(Duration::from_millis(100))
+            .min(Duration::from_millis(100))
+    }
+}
+
 fn request_recovery(
     recovery: &Mutex<HashMap<StreamKey, Instant>>,
     key: StreamKey,
@@ -328,28 +446,70 @@ impl Decoder {
         std::thread::Builder::new()
             .name("video-decoder".into())
             .spawn(move || {
+                super::sched::video_thread();
                 let mut temporal = HashMap::<StreamKey, TemporalStream>::new();
                 let mut current_generation = 0;
                 let mut feedback_sent = HashMap::<StreamKey, Instant>::new();
+                let mut reorder = Reorder::default();
+                let mut ready = VecDeque::<DecodeJob>::new();
+                let mut resumed = HashMap::<StreamKey, bool>::new();
                 loop {
                     let latest = decoder_generation.load(Ordering::Relaxed);
                     if latest != current_generation {
                         temporal.clear();
                         feedback_sent.clear();
+                        reorder.0.clear();
+                        ready.clear();
                         requests.lock().clear();
                         current_generation = latest;
                     }
                     temporal.retain(|_, entry| subscribed(&entry.subscription));
-                    let job = match rx.recv_timeout(Duration::from_millis(100)) {
-                        Ok(job) => job,
-                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
-                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    let ordered = ready.pop_front().or_else(|| reorder.expired());
+                    let job = if let Some(job) = ordered {
+                        job
+                    } else {
+                        let job = match rx.recv_timeout(reorder.wait()) {
+                            Ok(job) => job,
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                        };
+                        let last = temporal
+                            .get(&job.key)
+                            .and_then(|stream| stream.decoder.sequence());
+                        let repairs = job.sender.media_stats().repairs;
+                        let Some(job) = reorder.admit(job, last, repairs) else {
+                            continue;
+                        };
+                        job
                     };
                     if matches!(job.frame, DecodeFrame::Forget) {
                         temporal.remove(&job.key);
                         feedback_sent.remove(&job.key);
                         requests.lock().remove(&job.key);
+                        resumed.remove(&job.key);
                         continue;
+                    }
+                    // Nobody sees the window: skip the pictures (the sound is separate) and
+                    // start again from a key picture when it is back.
+                    if !store.visible() {
+                        if let DecodeFrame::H264(_) = job.frame {
+                            temporal.remove(&job.key);
+                            reorder.0.remove(&job.key);
+                            resumed.insert(job.key, false);
+                            continue;
+                        }
+                    }
+                    if let (Some(asked), DecodeFrame::H264(frame)) =
+                        (resumed.get_mut(&job.key), &job.frame)
+                    {
+                        if frame.keyframe {
+                            resumed.remove(&job.key);
+                        } else if !std::mem::replace(asked, true) {
+                            // Not a loss: ask without reporting congestion.
+                            requests.lock().insert(job.key, Instant::now());
+                            job.sender.request_keyframe(job.key.0, job.key.1);
+                            continue;
+                        }
                     }
                     if job.sender.is_closed() {
                         temporal.remove(&job.key);
@@ -434,7 +594,9 @@ impl Decoder {
                             if let Some(stream) = temporal.get_mut(&job.key) {
                                 stream.budget = budget;
                                 decoder_name = stream.decoder.backend();
-                                match stream.decoder.decode(&frame) {
+                                let result = stream.decoder.decode(&frame);
+                                ready.extend(reorder.next(job.key, stream.decoder.sequence()));
+                                match result {
                                     Ok(Some(pixels)) => {
                                         decoded = store.put_if_active(
                                             job.key,
@@ -494,6 +656,8 @@ impl Decoder {
     }
 
     pub fn watch_screen(&self, owner: UserId) {
+        #[cfg(target_os = "linux")]
+        super::vulkan_linux::prepare();
         self.screens
             .lock()
             .entry(owner)
@@ -593,6 +757,56 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_wait_for_a_repaired_one_and_give_up_in_time() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let sender = ClientSender::new(Outbox::start(stream));
+        let key = (1, StreamKind::Screen);
+        let job = |seq: u32, keyframe: bool| DecodeJob {
+            key,
+            frame: DecodeFrame::H264(EncodedVideoFrame {
+                seq,
+                width: 16,
+                height: 16,
+                keyframe,
+                data: vec![0; 10],
+            }),
+            sender: sender.clone(),
+            queued: Instant::now(),
+            subscription: None,
+        };
+        let seq = |job: Option<DecodeJob>| match job.map(|job| job.frame) {
+            Some(DecodeFrame::H264(frame)) => Some(frame.seq),
+            _ => None,
+        };
+        let mut reorder = Reorder::default();
+        // 5 is missing: 6 and 7 wait for it, then follow in order.
+        assert_eq!(seq(reorder.admit(job(7, false), Some(4), true)), None);
+        assert_eq!(seq(reorder.admit(job(6, false), Some(4), true)), None);
+        assert_eq!(seq(reorder.admit(job(5, false), Some(4), true)), Some(5));
+        assert_eq!(seq(reorder.next(key, Some(5))), Some(6));
+        assert_eq!(seq(reorder.next(key, Some(6))), Some(7));
+        assert!(reorder.0.is_empty());
+        // A duplicate is ignored rather than taken for a break in the stream.
+        assert_eq!(seq(reorder.admit(job(6, false), Some(7), true)), None);
+        assert!(reorder.0.is_empty());
+        // Without repair nothing is worth waiting for.
+        assert_eq!(seq(reorder.admit(job(9, false), Some(7), false)), Some(9));
+        // A key picture overtakes what it replaces and keeps what follows it.
+        for held in [9, 12] {
+            assert_eq!(seq(reorder.admit(job(held, false), Some(7), true)), None);
+        }
+        assert_eq!(seq(reorder.admit(job(11, true), Some(7), true)), Some(11));
+        assert_eq!(seq(reorder.next(key, Some(11))), Some(12));
+        // Given up: the decoder gets the later picture and asks for a key picture.
+        assert_eq!(seq(reorder.admit(job(20, false), Some(12), true)), None);
+        assert!(reorder.expired().is_none());
+        std::thread::sleep(crate::net::datagram::REPAIR_WINDOW);
+        assert_eq!(seq(reorder.expired()), Some(20));
+        assert!(reorder.0.is_empty());
+    }
     use crate::media::codec::TileEncoder;
     use crate::net::outbox::Outbox;
     use crate::protocol::{read_packet, ClientMsg};

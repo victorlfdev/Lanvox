@@ -171,6 +171,18 @@ fn video_stage(
                     "Recepção: {w}×{h} · {fps:.0} fps · {:.1} Mb/s\nDecoder: {decoder}\nDecodificação: {decode_ms:.1} ms\nFila do decoder: {queue_ms:.1} ms",
                     kbps / 1000.0
                 );
+                if let Some(client) = &app.client {
+                    let net = client.media_stats();
+                    let missed = net.lost_packets + net.repaired_packets;
+                    let sent = net.received_packets + net.lost_packets;
+                    detail.push_str(&format!(
+                        "\nRede: {:.2}% de perda ({} recuperados, {} perdidos){}",
+                        missed as f64 * 100.0 / sent.max(1) as f64,
+                        net.repaired_packets,
+                        net.lost_packets,
+                        if net.repairs { "" } else { " · servidor sem recuperação" }
+                    ));
+                }
                 if let Some(elapsed) = app.screen_startup_time(key) {
                     detail.push_str(&format!("\nInscrição até a primeira textura: {} ms", elapsed.as_millis()));
                 }

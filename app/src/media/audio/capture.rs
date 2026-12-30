@@ -2,6 +2,9 @@ use super::*;
 
 impl CaptureState {
     pub(super) fn feed(&mut self, mono: impl Iterator<Item = f32>) {
+        if !std::mem::replace(&mut self.prioritized, true) {
+            crate::media::sched::audio_thread();
+        }
         let gain = f32_load(&self.shared.input_gain);
         for s in mono {
             self.raw_signal |= s != 0.0;
@@ -153,6 +156,7 @@ pub(super) fn build_input(
         started: Instant::now(),
         silence: SilenceWatch::default(),
         raw_signal: false,
+        prioritized: false,
     };
     st.shared.input_silent.store(false, Ordering::Relaxed);
     let err = move |e| {

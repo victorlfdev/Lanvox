@@ -217,6 +217,10 @@ const PREVIEW_PIXEL_BUDGET: u64 = 1024 * 576;
 /// monotonic clock for the final 2 ms.
 const CAPTURE_SPIN_WINDOW: Duration = Duration::from_millis(2);
 
+/// How long the Wayland capture waits for a picture before checking whether to stop.
+#[cfg(target_os = "linux")]
+const CAPTURE_IDLE_POLL: Duration = Duration::from_millis(100);
+
 fn wait_until_capture_deadline(deadline: Instant) {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining > CAPTURE_SPIN_WINDOW {
@@ -237,13 +241,15 @@ enum Capture {
     Cpu(u32, u32, Vec<u8>, PixelFormat),
     #[cfg(windows)]
     Gpu(super::wgc::GpuFrame),
+    #[cfg(target_os = "linux")]
+    Gpu(super::vulkan_linux::GpuPicture),
 }
 
 impl Capture {
     fn dimensions(&self) -> (u32, u32) {
         match self {
             Self::Cpu(w, h, _, _) => (*w, *h),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Gpu(frame) => (frame.width, frame.height),
         }
     }
@@ -429,7 +435,7 @@ fn capture(id: SourceId) -> Result<(u32, u32, Vec<u8>), String> {
 type GameCapture = super::wgc::WgcCapture;
 
 /// A captured picture in memory: width, height, pixels and their layout.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 type CpuPicture = (u32, u32, Vec<u8>, PixelFormat);
 
 /// Stand-in where Windows Graphics Capture does not exist.
@@ -672,14 +678,18 @@ impl ScreenShare {
             .as_ref()
             .map(|audio| (audio.active.clone(), audio.error.clone()));
         let id = source.id;
-        spawn_cursor_thread(
-            id,
-            stop.clone(),
-            sender.clone(),
-            keyframes.clone(),
-            preview.clone(),
-            me,
-        );
+        // Only Windows can sample the pointer (see `cursor`); elsewhere this thread would
+        // wake up 100 times per second for nothing.
+        if cfg!(windows) {
+            spawn_cursor_thread(
+                id,
+                stop.clone(),
+                sender.clone(),
+                keyframes.clone(),
+                preview.clone(),
+                me,
+            );
+        }
         let tick_us = Arc::new(AtomicU64::new(
             (1_000_000.0 / f64::from(settings.fps.clamp(1, 60))) as u64,
         ));
@@ -711,6 +721,7 @@ impl ScreenShare {
             std::thread::Builder::new()
                 .name("screen-capture".into())
                 .spawn(move || {
+                    super::sched::video_thread();
                     // Graphics Capture first: it is the only path that sees games.
                     #[cfg(windows)]
                     let mut wgc = gpu_device.as_ref().and_then(|(device, context)| {
@@ -718,6 +729,44 @@ impl ScreenShare {
                     });
                     #[cfg(not(windows))]
                     let mut wgc = GameCapture::new(id).ok();
+                    // Wayland: the portal is the only way in. A refusal ends the share; the
+                    // snapshot fallback would ask the desktop again for every picture.
+                    #[cfg(target_os = "linux")]
+                    if matches!(id, SourceId::Monitor(_)) && super::portal_capture::required() {
+                        use super::portal_capture::Picture;
+                        let tick = Duration::from_micros(tick_us.load(Ordering::Relaxed).max(1000));
+                        let result = super::portal_capture::PortalCapture::start(settings.fps)
+                            .and_then(|portal| {
+                                while !stop.load(Ordering::SeqCst) && !sender.is_closed() {
+                                    // The timeout only bounds how long stopping takes.
+                                    let Some(picture) = portal.recv(tick.max(CAPTURE_IDLE_POLL))?
+                                    else {
+                                        continue;
+                                    };
+                                    let received = Instant::now();
+                                    captured.fetch_add(1, Ordering::Relaxed);
+                                    latest.put(match picture {
+                                        Picture::Cpu {
+                                            width,
+                                            height,
+                                            bgrx,
+                                        } => Capture::Cpu(width, height, bgrx, PixelFormat::Bgra),
+                                        Picture::Gpu(picture) => Capture::Gpu(picture),
+                                    });
+                                    // The compositor already paces the stream. This only bounds
+                                    // one that ignored the negotiated rate, with slack so that
+                                    // normal jitter does not skip a picture.
+                                    std::thread::sleep(
+                                        (tick * 3 / 4).saturating_sub(received.elapsed()),
+                                    );
+                                }
+                                Ok(())
+                            });
+                        if let Err(error) = result {
+                            latest.fail(error);
+                        }
+                        return;
+                    }
                     let mut recorder = if wgc.is_some() {
                         None
                     } else {
@@ -848,6 +897,7 @@ impl ScreenShare {
             std::thread::Builder::new()
                 .name("screen-share".into())
                 .spawn(move || {
+                    super::sched::video_thread();
                     let mut encoder = TileEncoder::new();
                     let mut bitrate = super::bitrate::Controller::new(StreamKind::Screen,
                         initial_max_bps, Instant::now());
@@ -952,6 +1002,20 @@ impl ScreenShare {
                     let mut pending_preview = None;
                     #[cfg(windows)]
                     let mut last_preview_copy = Instant::now() - PREVIEW_GAP;
+                    #[cfg(target_os = "linux")]
+                    let mut reader = super::vulkan_linux::PictureReader::default();
+                    // The same for a picture in GPU memory, which is scaled there.
+                    #[cfg(target_os = "linux")]
+                    let mut preview_reader = super::vulkan_linux::PictureReader::default();
+                    #[cfg(target_os = "linux")]
+                    let mut publish_gpu_preview = |picture: &super::vulkan_linux::GpuPicture| {
+                        let (w, h) = settings.dimensions(picture.width, picture.height);
+                        let (w, h) = preview_dimensions(w, h);
+                        if let Ok(rgba) = preview_reader.read(picture, w, h) {
+                            preview.put((me, StreamKind::Screen), w, h, rgba, 0);
+                            ctx.request_repaint();
+                        }
+                    };
                     let publish_preview = |pixels: &[u8], sw, sh, format| {
                         let (w, h) = settings.dimensions(sw, sh);
                         let (w, h) = preview_dimensions(w, h);
@@ -1046,7 +1110,19 @@ impl ScreenShare {
                                 Capture::Cpu(w, h, p, f) => (Some((w, h, p, f)), None),
                                 Capture::Gpu(frame) => (None, Some(frame)),
                             };
-                            #[cfg(not(windows))]
+                            // Tiles are coded on the CPU, so that fallback needs the pixels.
+                            #[cfg(target_os = "linux")]
+                            let (cpu_picture, gpu_frame) = match capture {
+                                Capture::Cpu(w, h, p, f) => (Some((w, h, p, f)), None),
+                                Capture::Gpu(frame) if watching && motion.is_none() => {
+                                    match reader.read(&frame, sw, sh) {
+                                        Ok(p) => (Some((sw, sh, p, PixelFormat::Rgba)), None),
+                                        Err(_) => (None, Some(frame)),
+                                    }
+                                }
+                                Capture::Gpu(frame) => (None, Some(frame)),
+                            };
+                            #[cfg(not(any(windows, target_os = "linux")))]
                             let (cpu_picture, gpu_frame): (Option<CpuPicture>, Option<()>) =
                                 match capture {
                                 Capture::Cpu(w, h, p, f) => (Some((w, h, p, f)), None),
@@ -1101,19 +1177,17 @@ impl ScreenShare {
                             } else {
                                 format
                             };
-                            // The local tile is displayed smaller than the stream. Keep a
-                            // 540p-scale preview without changing the full-resolution frame
-                            // used by the encoder when a viewer is connected.
-                            let (pic_w, pic_h) = if watching {
-                                (w, h)
-                            } else {
-                                preview_dimensions(w, h)
-                            };
                             // Scale only when dimensions change; otherwise borrow the capture.
-                            let scaled = if cpu_picture.is_none() || (pic_w, pic_h) == (sw, sh) {
+                            // Without viewers nothing reads this picture: the local preview
+                            // scales its own copy below.
+                            let scaled = if !watching
+                                || unchanged
+                                || cpu_picture.is_none()
+                                || (w, h) == (sw, sh)
+                            {
                                 None
                             } else {
-                                Some(scale_rgba(source_pixels, sw, sh, pic_w, pic_h))
+                                Some(scale_rgba(source_pixels, sw, sh, w, h))
                             };
                             let pic: &[u8] = scaled.as_deref().unwrap_or(source_pixels);
                             budget = f64::from(bitrate.target()) / 8.0 * 1.5;
@@ -1153,7 +1227,17 @@ impl ScreenShare {
                                             }
                                         },
                                     };
-                                    #[cfg(not(windows))]
+                                    #[cfg(target_os = "linux")]
+                                    let encode_result = match (&gpu_frame, pixel_format) {
+                                        (Some(frame), _) => {
+                                            video.encode_picture(frame, w, h, force)
+                                        }
+                                        (None, PixelFormat::Rgba) => video.encode(pic, w, h, force),
+                                        (None, PixelFormat::Bgra) => {
+                                            video.encode_bgra(pic, w, h, force)
+                                        }
+                                    };
+                                    #[cfg(not(any(windows, target_os = "linux")))]
                                     let encode_result = match pixel_format {
                                         PixelFormat::Rgba => video.encode(pic, w, h, force),
                                         PixelFormat::Bgra => video.encode_bgra(pic, w, h, force),
@@ -1254,8 +1338,19 @@ impl ScreenShare {
                                 rc.record(0);
                             }
                             if let Some((sw, sh, pixels, format)) = &cpu_picture {
-                                if last_preview.elapsed() >= PREVIEW_GAP {
+                                if last_preview.elapsed() >= PREVIEW_GAP && preview.visible() {
                                     publish_preview(pixels, *sw, *sh, *format);
+                                    last_preview = Instant::now();
+                                    preview_frames += 1;
+                                    preview_stale = false;
+                                } else {
+                                    preview_stale = true;
+                                }
+                            }
+                            #[cfg(target_os = "linux")]
+                            if let Some(frame) = &gpu_frame {
+                                if last_preview.elapsed() >= PREVIEW_GAP && preview.visible() {
+                                    publish_gpu_preview(frame);
                                     last_preview = Instant::now();
                                     preview_frames += 1;
                                     preview_stale = false;
@@ -1270,14 +1365,14 @@ impl ScreenShare {
                             s.kbps = rc.last_bps as f32 / 1000.0;
                             drop(s);
                             if handled_picture {
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "linux"))]
                                 let held = gpu_frame
                                     .map(Capture::Gpu)
                                     .or_else(|| {
                                         cpu_picture.map(|(w, h, p, f)| Capture::Cpu(w, h, p, f))
                                     })
                                     .unwrap_or_else(|| Capture::Cpu(sw, sh, Vec::new(), format));
-                                #[cfg(not(windows))]
+                                #[cfg(not(any(windows, target_os = "linux")))]
                                 let held = cpu_picture
                                     .map(|(w, h, p, f)| Capture::Cpu(w, h, p, f))
                                     .unwrap_or_else(|| Capture::Cpu(sw, sh, Vec::new(), format));
@@ -1296,9 +1391,18 @@ impl ScreenShare {
                                 rc.record(0);
                             }
                             // Show the last CPU frame even if no more captures arrive.
-                            if preview_stale && last_preview.elapsed() >= PREVIEW_GAP {
+                            if preview_stale
+                                && last_preview.elapsed() >= PREVIEW_GAP
+                                && preview.visible()
+                            {
                                 if let Some(Capture::Cpu(sw, sh, src, format)) = &last {
                                     publish_preview(src, *sw, *sh, *format);
+                                    last_preview = Instant::now();
+                                    preview_frames += 1;
+                                }
+                                #[cfg(target_os = "linux")]
+                                if let Some(Capture::Gpu(picture)) = &last {
+                                    publish_gpu_preview(picture);
                                     last_preview = Instant::now();
                                     preview_frames += 1;
                                 }

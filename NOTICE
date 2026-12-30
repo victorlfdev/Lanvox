@@ -8,6 +8,8 @@ This repository includes third-party code:
 - app/vendor/nokhwa-bindings-windows: a patched copy of the
   nokhwa-bindings-windows crate, licensed under the Apache License, Version 2.0.
   Its original copyright and license terms apply to that directory.
+- app/vendor/gpu-video: a patched copy of the gpu-video crate, Copyright (c)
+  2024 Software Mansion, licensed under the MIT License (see its LICENSE file).
 
 Lanvox is an independent project. It is not affiliated with, endorsed by or
 sponsored by Discord Inc. or any other chat or voice platform. Product names

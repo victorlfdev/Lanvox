@@ -66,17 +66,19 @@ pub(super) fn build_output(
         render: Vec::with_capacity(240),
     };
     let block = (rate as usize / 100).max(1);
-    let ring = super::output_ring::OutputRing::new(block * 4);
+    let ring = super::output_ring::OutputRing::new(block * 16);
     let producer = ring.clone();
     let mut consumer = super::output_ring::OutputConsumer {
         ring: ring.clone(),
         mixer: mixer.clone(),
+        prioritized: false,
     };
     std::thread::Builder::new()
         .name("audio-mix".into())
         .spawn(move || {
+            crate::media::sched::audio_thread();
             while !producer.stop.load(Ordering::Acquire) {
-                if producer.buffered() < block * 2 {
+                if producer.buffered() < producer.target(block) {
                     for _ in 0..block {
                         if !producer.push(st.next_sample()) {
                             break;
@@ -99,6 +101,7 @@ pub(super) fn build_output(
         cpal::SampleFormat::F32 => device.build_output_stream(
             &cfg,
             move |data: &mut [f32], _| {
+                consumer.begin(data.len() / channels);
                 for frame in data.chunks_mut(channels) {
                     let v = consumer.next_sample();
                     for (channel, sample) in frame.iter_mut().enumerate() {
@@ -116,6 +119,7 @@ pub(super) fn build_output(
         cpal::SampleFormat::I16 => device.build_output_stream(
             &cfg,
             move |data: &mut [i16], _| {
+                consumer.begin(data.len() / channels);
                 for frame in data.chunks_mut(channels) {
                     let v = consumer.next_sample();
                     for (channel, sample) in frame.iter_mut().enumerate() {
@@ -134,6 +138,7 @@ pub(super) fn build_output(
         cpal::SampleFormat::U16 => device.build_output_stream(
             &cfg,
             move |data: &mut [u16], _| {
+                consumer.begin(data.len() / channels);
                 for frame in data.chunks_mut(channels) {
                     let v = consumer.next_sample();
                     for (channel, sample) in frame.iter_mut().enumerate() {

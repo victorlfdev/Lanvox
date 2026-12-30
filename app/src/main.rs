@@ -205,6 +205,9 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    // Before anything uses the shared worker pool.
+    media::sched::limit_worker_pool();
+
     let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()

@@ -7,14 +7,17 @@ Este é o guia de navegação para mudanças em captura, áudio, codificação, 
 | Etapa | Arquivos | O que procurar |
 |---|---|---|
 | Configuração e captura de tela | `screen.rs` | Fontes, resolução, cadência, sessão de captura, fila de quadros recentes e estatísticas. |
+| Captura Wayland | `portal_capture.rs` | Portal do desktop e PipeWire; a taxa é negociada com o compositor. Prefere DMA-BUF, importado e copiado na GPU por `vulkan_linux.rs`, e renegocia para memória comum se falhar. X11 e janelas continuam pelo `xcap`. |
 | Captura Windows | `wgc.rs` | Windows Graphics Capture e compartilhamento de texturas D3D11. |
 | Conversão e JPEG | `codec.rs` | Formatos de pixel, escala, JPEG, tiles e controle de taxa. |
 | H.264 de hardware | `vulkan_h264.rs`, `hw_h264.rs` | Encoder Vulkan Video e Media Foundation; durante movimento, o seletor pode trocar uma vez para MF se Vulkan gerar menos da metade da cadência de captura por duas janelas. |
+| H.264 de hardware no Linux | `vulkan_linux.rs`, `nv12.wgsl`, `rgba.wgsl` | Encoder e decoder Vulkan Video, com conversão de cores na GPU; usa a cópia corrigida de `gpu-video` em `app/vendor/`, que permite mudar o bitrate sem novo IDR. |
+| Prioridade de threads no Linux | `sched.rs` | Áudio acima e vídeo abaixo das threads comuns. |
 | Seleção temporal/fallback | `temporal.rs` | Ciclo de vida do encoder/decoder e troca entre backends. |
 | Bitrate | `bitrate.rs` | Pisos, tetos, alocação de orçamento e controlador adaptativo. |
-| Decodificação e quadros recebidos | `video.rs` | Armazenamento por stream, fila de decodificação e pedido de recuperação. |
+| Decodificação e quadros recebidos | `video.rs` | Armazenamento por stream, fila de decodificação, reordenação enquanto um fragmento é reenviado e pedido de recuperação. |
 | Áudio | `audio/`, `voice.rs`, `loopback.rs` | Captura, processamento, ring buffer, reprodução, voz e loopback do Windows. |
-| Transporte de mídia | `../net/datagram.rs`, `../net/server/media_router.rs` | Fragmentação/transporte e encaminhamento no host. |
+| Transporte de mídia | `../net/datagram.rs`, `../net/server/media_router.rs` | Fragmentação/transporte, reenvio de fragmentos de vídeo perdidos e encaminhamento no host. |
 | UI de chamada/stream | `../app/streaming.rs`, `../ui/call/` | Ações do usuário, estado de transmissão e apresentação. |
 
 ## Invariantes para preservar

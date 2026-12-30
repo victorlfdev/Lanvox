@@ -74,7 +74,10 @@ O desktop também roda no Linux (X11 ou Wayland via PipeWire), sem pacote de dis
 No Linux:
 - Credenciais são cifradas com uma chave guardada no chaveiro do sistema (Secret Service: KWallet, GNOME Keyring, KeePassXC). Sem chaveiro, ficam em arquivos acessíveis somente ao usuário e são cifradas quando ele estiver disponível. Uma credencial cifrada só abre com o mesmo chaveiro; para outra máquina, use a exportação portátil.
 - Arquivos e pastas criados pelo Lanvox são privados ao usuário, e apenas uma instância do desktop roda por usuário; abrir de novo ou clicar em um link `lanvox://` entrega o pedido à janela aberta.
-- H.264 usa o binário OpenH264 da Cisco (CPU), baixado por HTTPS e verificado por SHA-256, como no Windows. Não há aceleração por GPU.
+- Tela e câmera são codificadas e decodificadas em H.264 pela GPU quando o driver oferece essas funções por Vulkan Video. Algumas distribuições compilam o Mesa sem H.264; nelas, e com `LANVOX_H264_SOFTWARE=1`, o trabalho passa para a CPU. A dica da transmissão mostra o que está em uso.
+- No Wayland, a imagem da tela permanece na memória da GPU, da captura à codificação, quando o compositor e o driver permitem. Se isso falhar, a captura continua pela memória comum; `LANVOX_CPU_CAPTURE=1` força esse caminho.
+- Pela CPU, o H.264 usa o binário OpenH264 da Cisco, baixado por HTTPS e verificado por SHA-256, como no Windows.
+- No Wayland, compartilhar uma tela abre o seletor do sistema, e vale a fonte escolhida nele. Recusar o pedido encerra a transmissão.
 - Os atalhos globais de microfone e áudio passam pelo portal do desktop, que pede confirmação e permite trocar as teclas nas configurações do sistema; "aperte para falar" fora da janela usa a tecla atribuída lá. Com a janela em foco, as teclas do Lanvox funcionam como no Windows.
 - O ícone na bandeja (StatusNotifierItem) mostra o estado da voz e tem as ações rápidas. Fechar a janela encerra o app, porque nem todo desktop exibe a bandeja.
 - **Iniciar com a sessão** cria uma entrada em `~/.config/autostart`.
@@ -97,7 +100,7 @@ cargo run --locked --no-default-features -- --check 192.168.1.20:47800
 cargo run --locked --no-default-features -- --help
 ```
 
-O padrão é `127.0.0.1`, recusando novas identidades sem convite, allowlist ou chave de proprietário. O processo precisa escrever na pasta de dados. TCP e UDP usam a porta 47800. TCP transporta comandos/dados por Noise; UDP transporta mídia autenticada/cifrada com chaves de sessão e proteção contra replay. Se UDP estiver indisponível, existe fallback pelo TCP cifrado, com menor isolamento entre voz e vídeo. O cliente mostra o caminho e as métricas.
+O padrão é `127.0.0.1`, recusando novas identidades sem convite, allowlist ou chave de proprietário. O processo precisa escrever na pasta de dados. TCP e UDP usam a porta 47800. TCP transporta comandos/dados por Noise; UDP transporta mídia autenticada/cifrada com chaves de sessão e proteção contra replay. Se UDP estiver indisponível, existe fallback pelo TCP cifrado, com menor isolamento entre voz e vídeo. O cliente mostra o caminho e as métricas. Fragmentos de vídeo perdidos são reenviados por até 200 ms, em cada trecho (quem transmite, host, quem assiste) cujas duas pontas tenham essa função; versões anteriores continuam conectando, sem o reenvio. A dica da tela recebida mostra a perda e quantos fragmentos foram recuperados.
 
 Para obter o convite a compartilhar (o segredo de entrada fica protegido pelo Windows e nunca é impresso por outros comandos), rode no mesmo usuário que criou a pasta, depois de iniciar o host ao menos uma vez:
 
@@ -115,7 +118,7 @@ Variáveis: `LANVOX_NAME`, `LANVOX_BIND`, `LANVOX_PORT`, `LANVOX_DATA`, `LANVOX_
 
 ### Bitrate de vídeo adaptável
 
-Compartilhamento em **480p e 720p usa alvo de 3 Mb/s**, em qualquer FPS disponível. Em resoluções maiores, a tela começa no limite da resolução (cerca de **72 Mb/s em 1080p60**); câmera começa em **1 Mb/s**. Source/Original segue o tamanho efetivo da origem. Esses são tetos, sem preenchimento artificial de banda: conteúdo estático pode consumir menos. O alvo de bitrate diminui com perdas/filas e volta a subir 5% após cinco segundos saudáveis, limitado pela resolução escolhida e pelo orçamento do host. A resolução e o FPS escolhidos permanecem fixos durante a transmissão; sob sobrecarga, o app pode perder quadros, mas não os reduz automaticamente. Os ajustes H.264 ocorrem no encoder em execução; se o driver rejeitar a mudança, há fallback para CPU com novo quadro-chave.
+Compartilhamento em **480p e 720p usa alvo de 3 Mb/s**, em qualquer FPS disponível. Em resoluções maiores, a tela começa no limite da resolução (cerca de **72 Mb/s em 1080p60**); câmera começa em **1 Mb/s**. Source/Original segue o tamanho efetivo da origem. Esses são tetos, sem preenchimento artificial de banda: conteúdo estático pode consumir menos. O alvo de bitrate diminui com perdas/filas e volta a subir 5% após cinco segundos saudáveis, limitado pela resolução escolhida e pelo orçamento do host. A resolução e o FPS escolhidos permanecem fixos durante a transmissão; sob sobrecarga, o app pode perder quadros, mas não os reduz automaticamente. Com a janela do Lanvox minimizada ou totalmente coberta, quando o sistema informa isso, o vídeo recebido não é decodificado e a prévia local não é atualizada; o áudio continua. Os ajustes H.264 ocorrem no encoder em execução; se o driver rejeitar a mudança, há fallback para CPU com novo quadro-chave.
 
 O host divide por padrão **800 Mb/s de vídeo**, contabilizando cada cópia enviada aos espectadores. Configure outro orçamento com `LANVOX_VIDEO_BUDGET_MBPS` (inteiro em Mb/s, de 1 a 100000). Reserve banda adicional para áudio, cabeçalhos, rajadas e outros serviços: o orçamento distribui alvos médios, não mede automaticamente a capacidade da internet nem é um limitador rígido de pacotes.
 

@@ -185,6 +185,8 @@ struct CaptureState {
     silence: SilenceWatch,
     /// Any non-zero sample arrived from the device during the current frame.
     raw_signal: bool,
+    /// The device thread already asked for audio priority.
+    prioritized: bool,
 }
 
 /// Detects a microphone that delivers nothing but exact zeros. Some virtual

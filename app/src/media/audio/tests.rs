@@ -54,6 +54,7 @@ fn muted_capture_is_never_transmitted_later_as_voice_preroll() {
         started: Instant::now(),
         silence: SilenceWatch::default(),
         raw_signal: false,
+        prioritized: true,
     };
     capture.finish_frame();
     assert!(
@@ -96,6 +97,7 @@ fn capture_makes_20ms_frames_at_24khz_from_48khz() {
         started: Instant::now(),
         silence: SilenceWatch::default(),
         raw_signal: false,
+        prioritized: true,
     };
     // 100 ms of a 440 Hz tone at 48 kHz.
     let frame_buffer = st.frame.as_ptr();

@@ -16,8 +16,12 @@ pub mod loopback;
 pub mod openh264_runtime;
 #[cfg(feature = "gui")]
 pub mod player;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod portal_capture;
 #[cfg(feature = "gui")]
 pub mod processing;
+#[cfg(feature = "gui")]
+pub mod sched;
 #[cfg(feature = "gui")]
 pub mod screen;
 #[cfg(feature = "gui")]
@@ -28,6 +32,8 @@ pub mod video;
 pub mod voice;
 #[cfg(all(feature = "gui", windows))]
 pub mod vulkan_h264;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod vulkan_linux;
 #[cfg(all(feature = "gui", windows))]
 pub mod wgc;
 

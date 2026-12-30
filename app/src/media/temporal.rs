@@ -1,6 +1,7 @@
 //! H.264 for motion video, with a deliberately restricted baseline bitstream.
 //! Parameter sets are bounded before entering the native decoder.
-//! Encoding tries a GPU encoder first (Media Foundation, Windows) and only
+//! Encoding tries a GPU encoder first (Vulkan Video or Media Foundation on Windows,
+//! on Linux Vulkan Video) and only
 //! keeps it if its first IDR passes our own strict decoder; otherwise, or on
 //! any later error, OpenH264 on the CPU takes over. Set
 //! `LANVOX_H264_SOFTWARE=1` to force the CPU path.
@@ -8,6 +9,8 @@
 //! encoder and decoder refuse to start and video uses JPEG instead.
 
 use super::codec::PixelFormat;
+#[cfg(target_os = "linux")]
+use super::vulkan_linux::GpuPicture;
 #[cfg(windows)]
 use super::wgc::GpuFrame;
 use crate::protocol::{picture_bytes, EncodedVideoFrame, MAX_VIDEO_PIXELS, MAX_VIDEO_SIDE};
@@ -43,9 +46,16 @@ trait HwBackend {
         frame: &GpuFrame,
         force: bool,
     ) -> Result<Option<(Vec<u8>, bool)>, String>;
+    #[cfg(target_os = "linux")]
+    fn encode_picture(
+        &mut self,
+        picture: &GpuPicture,
+        force: bool,
+    ) -> Result<Option<(Vec<u8>, bool)>, String>;
     fn take_waits(&mut self) -> (f32, f32);
 }
 
+#[cfg(not(target_os = "linux"))]
 impl HwBackend for super::hw_h264::HwEncoder {
     fn name(&self) -> String {
         self.name().to_string()
@@ -108,6 +118,38 @@ impl HwBackend for super::vulkan_h264::VulkanEncoder {
     }
     fn take_waits(&mut self) -> (f32, f32) {
         self.take_waits()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl HwBackend for super::vulkan_linux::VulkanEncoder {
+    fn name(&self) -> String {
+        self.name().to_string()
+    }
+    fn size(&self) -> (u32, u32) {
+        self.size()
+    }
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), String> {
+        self.set_bitrate(bitrate);
+        Ok(())
+    }
+    fn encode(
+        &mut self,
+        pixels: &[u8],
+        format: PixelFormat,
+        force: bool,
+    ) -> Result<Option<(Vec<u8>, bool)>, String> {
+        self.encode(pixels, format, force)
+    }
+    fn encode_picture(
+        &mut self,
+        picture: &GpuPicture,
+        force: bool,
+    ) -> Result<Option<(Vec<u8>, bool)>, String> {
+        self.encode_picture(picture, force)
+    }
+    fn take_waits(&mut self) -> (f32, f32) {
+        (0.0, 0.0)
     }
 }
 
@@ -212,6 +254,14 @@ impl TemporalEncoder {
                 context,
             )?));
         }
+        #[cfg(target_os = "linux")]
+        return Ok(Box::new(super::vulkan_linux::VulkanEncoder::new(
+            width,
+            height,
+            self.fps,
+            self.bitrate,
+        )?));
+        #[cfg(not(target_os = "linux"))]
         Ok(Box::new(super::hw_h264::HwEncoder::new(
             width,
             height,
@@ -256,13 +306,40 @@ impl TemporalEncoder {
         }
     }
 
-    fn encode_hardware(
+    /// Encodes a picture in GPU memory at the given size. Without a GPU encoder it is
+    /// read back and takes the software path.
+    #[cfg(target_os = "linux")]
+    pub fn encode_picture(
         &mut self,
-        pixels: &[u8],
+        picture: &GpuPicture,
         width: u32,
         height: u32,
-        format: PixelFormat,
         force: bool,
+    ) -> Result<Option<EncodedVideoFrame>, String> {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err("Dimensões inválidas para vídeo H.264".into());
+        }
+        let was_hardware = matches!(self.hw, HwState::Active(..));
+        if let Some(result) =
+            self.encode_hardware(width, height, |hw| hw.encode_picture(picture, force))
+        {
+            return result;
+        }
+        let rgba = super::vulkan_linux::PictureReader::default().read(picture, width, height)?;
+        self.encode_format(
+            &rgba,
+            width,
+            height,
+            PixelFormat::Rgba,
+            force || was_hardware,
+        )
+    }
+
+    fn encode_hardware(
+        &mut self,
+        width: u32,
+        height: u32,
+        encode: impl FnOnce(&mut dyn HwBackend) -> Result<Option<(Vec<u8>, bool)>, String>,
     ) -> Option<Result<Option<EncodedVideoFrame>, String>> {
         if crate::branding::env_flag("LANVOX_H264_SOFTWARE") {
             self.hw = HwState::Off;
@@ -279,7 +356,7 @@ impl TemporalEncoder {
                 }
             };
         }
-        self.encode_hw_common(width, height, |hw| hw.encode(pixels, format, force))
+        self.encode_hw_common(width, height, encode)
     }
 
     fn encode_hw_common<F>(
@@ -314,7 +391,8 @@ impl TemporalEncoder {
                     let valid = if *verified {
                         true
                     } else if keyframe {
-                        match TemporalDecoder::new().and_then(|mut decoder| decoder.decode(&frame))
+                        match TemporalDecoder::software()
+                            .and_then(|mut decoder| decoder.decode(&frame))
                         {
                             Ok(Some(_)) => true,
                             Ok(None) => false,
@@ -442,6 +520,10 @@ impl TemporalEncoder {
 
     pub fn new(bitrate: u32, fps: u32, screen: bool) -> Result<Self, String> {
         let encoder = Self::build_encoder(bitrate, fps, screen)?;
+        #[cfg(target_os = "linux")]
+        if !crate::branding::env_flag("LANVOX_H264_SOFTWARE") {
+            super::vulkan_linux::prepare();
+        }
         Ok(Self {
             encoder,
             sequence: 0,
@@ -496,7 +578,9 @@ impl TemporalEncoder {
             return Err("Dimensões inválidas para vídeo H.264".into());
         }
         let was_hardware = matches!(self.hw, HwState::Active(..));
-        if let Some(result) = self.encode_hardware(pixels, width, height, format, force) {
+        if let Some(result) =
+            self.encode_hardware(width, height, |hw| hw.encode(pixels, format, force))
+        {
             return result;
         }
         // A switch from GPU to CPU mid-stream must start with a fresh IDR.
@@ -751,16 +835,35 @@ fn new_decoder() -> Result<Decoder, String> {
     Decoder::with_api_config(api, DecoderConfig::new()).map_err(|error| error.to_string())
 }
 
+#[cfg(windows)]
+type HardwareDecoder = super::hw_h264::HwDecoder;
+#[cfg(target_os = "linux")]
+type HardwareDecoder = super::vulkan_linux::VulkanDecoder;
+
+/// A GPU decoder for this size, or why there is none.
+#[cfg(windows)]
+fn hardware_decoder(width: u32, height: u32) -> Result<HardwareDecoder, String> {
+    HardwareDecoder::new(width, height, 60)
+}
+#[cfg(target_os = "linux")]
+fn hardware_decoder(width: u32, height: u32) -> Result<HardwareDecoder, String> {
+    if crate::branding::env_flag("LANVOX_H264_SOFTWARE") {
+        return Err("desativado por LANVOX_H264_SOFTWARE".into());
+    }
+    HardwareDecoder::new(width, height)
+}
+
 pub struct TemporalDecoder {
     decoder: Option<DecoderBackend>,
     dimensions: Option<(u32, u32)>,
     sequence: Option<u32>,
+    software: bool,
 }
 
 enum DecoderBackend {
     OpenH264(Box<Decoder>),
-    #[cfg(windows)]
-    Hardware(super::hw_h264::HwDecoder),
+    #[cfg(any(windows, target_os = "linux"))]
+    Hardware(HardwareDecoder),
 }
 
 impl DecoderBackend {
@@ -769,13 +872,15 @@ impl DecoderBackend {
             Self::OpenH264(_) => "OpenH264 CPU".into(),
             #[cfg(windows)]
             Self::Hardware(decoder) => format!("Media Foundation HW ({})", decoder.name()),
+            #[cfg(target_os = "linux")]
+            Self::Hardware(decoder) => decoder.name().into(),
         }
     }
 
     fn is_hardware(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         return matches!(self, Self::Hardware(_));
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         false
     }
 
@@ -793,7 +898,7 @@ impl DecoderBackend {
                 picture.write_rgba8(&mut output);
                 Ok(Some(output))
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Hardware(decoder) => decoder.decode(data),
         }
     }
@@ -803,6 +908,9 @@ impl DecoderBackend {
             Self::OpenH264(decoder) => **decoder = new_decoder()?,
             #[cfg(windows)]
             Self::Hardware(decoder) => decoder.reset()?,
+            // A key picture restarts the decoder by itself.
+            #[cfg(target_os = "linux")]
+            Self::Hardware(_) => {}
         }
         Ok(())
     }
@@ -814,7 +922,21 @@ impl TemporalDecoder {
             decoder: None,
             dimensions: None,
             sequence: None,
+            software: false,
         })
+    }
+
+    /// Always OpenH264, the strictest decoder a viewer may have.
+    pub fn software() -> Result<Self, String> {
+        Ok(Self {
+            software: true,
+            ..Self::new()?
+        })
+    }
+
+    /// The last picture decoded, or `None` when only a key picture can follow.
+    pub fn sequence(&self) -> Option<u32> {
+        self.sequence
     }
 
     pub fn backend(&self) -> String {
@@ -863,8 +985,14 @@ impl TemporalDecoder {
                 return Err(invalid());
             }
             if self.dimensions != Some((frame.width, frame.height)) || self.decoder.is_none() {
-                #[cfg(windows)]
-                let backend = match super::hw_h264::HwDecoder::new(frame.width, frame.height, 60) {
+                #[cfg(any(windows, target_os = "linux"))]
+                let hardware = if self.software {
+                    Err("não solicitado".into())
+                } else {
+                    hardware_decoder(frame.width, frame.height)
+                };
+                #[cfg(any(windows, target_os = "linux"))]
+                let backend = match hardware {
                     Ok(decoder) => DecoderBackend::Hardware(decoder),
                     Err(hardware_error) => DecoderBackend::OpenH264(Box::new(
                         new_decoder().map_err(|software_error| {
@@ -872,7 +1000,7 @@ impl TemporalDecoder {
                         })?,
                     )),
                 };
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let backend = DecoderBackend::OpenH264(Box::new(new_decoder()?));
                 self.decoder = Some(backend);
             } else if let Some(backend) = self.decoder.as_mut() {

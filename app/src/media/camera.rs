@@ -213,6 +213,7 @@ impl CameraSession {
                 .name("camera".into())
                 .spawn(move || {
                     use nokhwa::pixel_format::RgbFormat;
+                    super::sched::video_thread();
                     // Open exactly the chosen camera; never silently fall back to another one.
                     let name = camera_names()
                         .get(index as usize)

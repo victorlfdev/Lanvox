@@ -291,7 +291,9 @@ impl LanvoxApp {
                 return Some(None);
             }
             Some(Some((
-                egui::ColorImage::from_rgba_unmultiplied(
+                // Video is opaque, so this is the same picture without the per-pixel
+                // multiplication, which is noticeable at 60 pictures per second.
+                egui::ColorImage::from_rgba_premultiplied(
                     [p.width as usize, p.height as usize],
                     &p.rgba,
                 ),
