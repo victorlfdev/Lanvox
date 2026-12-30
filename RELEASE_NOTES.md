@@ -1,3 +1,14 @@
+# Lanvox 0.6.0
+
+- Fragmentos de vídeo perdidos na rede são reenviados por até 200 ms, para a tela recebida não travar a cada perda. O reenvio vale em cada trecho (quem transmite, host e quem assiste) cujas duas pontas estejam na 0.6.0. A dica da tela recebida mostra a perda e quantos fragmentos foram recuperados.
+- Os buffers de rede para mídia são maiores, dentro do limite permitido pelo sistema.
+- Com a janela minimizada ou totalmente coberta, quando o sistema informa isso, o vídeo recebido não é decodificado e a prévia local não é atualizada. O áudio continua.
+- O desktop agora roda no Linux (X11 e Wayland), com instalação a partir do código-fonte: credenciais protegidas pelo chaveiro do sistema, ícone na bandeja, atalhos globais, notificações e links `lanvox://`. O README descreve os requisitos.
+- No Linux, tela e câmera são codificadas e decodificadas pela GPU quando o driver oferece H.264 por Vulkan Video. No Wayland, a imagem da tela permanece na GPU, da captura à codificação, quando o sistema permite. Nos outros casos, a CPU assume.
+- Correção de segurança: `zbus` 5.19.1 e 6.9.0 (RUSTSEC-2026-0724), usado no Linux.
+
+Esta atualização mantém o protocolo 7: versões anteriores continuam conectando, sem o reenvio. O instalador preserva os dados e a identidade. A instalação encerra o aplicativo e qualquer host executado por ele.
+
 # Lanvox 0.5.1
 
 - Correção de segurança: `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 e RUSTSEC-2026-0659).
